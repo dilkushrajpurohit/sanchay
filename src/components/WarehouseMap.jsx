@@ -1,0 +1,127 @@
+import { zoneConfig } from '../data/mockInventory';
+
+export default function WarehouseMap({
+  inventory,
+  pulsingZone,
+  zoneStates = [],
+  expiryLots = [],
+}) {
+  const stateZoneName = (zoneId) => String(zoneId || '').replace(/_/g, ' ');
+  const stateByZone = Object.fromEntries(
+    zoneStates.map((state) => [stateZoneName(state.zone_id), state]),
+  );
+
+  const zoneBelowSafety = {};
+  inventory.forEach((item) => {
+    if (item.stock < item.safetyStock) {
+      zoneBelowSafety[item.zone] = true;
+    }
+  });
+
+  const itemsByZone = {};
+  inventory.forEach((item) => {
+    if (!itemsByZone[item.zone]) itemsByZone[item.zone] = [];
+    itemsByZone[item.zone].push(item);
+  });
+  const expiryLotsByZone = {};
+  expiryLots.forEach((lot) => {
+    const zone = stateZoneName(lot.zone_id);
+    if (!expiryLotsByZone[zone]) expiryLotsByZone[zone] = [];
+    expiryLotsByZone[zone].push(lot);
+  });
+  const zones = [...new Set([
+    ...Object.keys(zoneConfig),
+    ...Object.keys(itemsByZone),
+    ...zoneStates.map((state) => stateZoneName(state.zone_id)),
+    ...Object.keys(expiryLotsByZone),
+  ])];
+
+  return (
+    <div className="panel">
+      <div className="panel-header">
+        <svg className="w-4 h-4 text-brand-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+        </svg>
+        Warehouse Stats
+        <span className="status-dot-live ml-auto" />
+      </div>
+
+      <div className="grid grid-cols-3 gap-3 mt-2">
+        {zones.map((zone) => {
+          const config = zoneConfig[zone] || {
+            label: zone.replace(/^WH /, 'Warehouse '),
+            icon: '📦',
+            color: '#3b82f6',
+          };
+          const isBelowSafety = zoneBelowSafety[zone];
+          const colorState = stateByZone[zone]?.color_state;
+          const hasQuarantine = stateByZone[zone]?.has_quarantine;
+          const isPulsing = pulsingZone === zone;
+          const items = itemsByZone[zone] || [];
+          const lots = expiryLotsByZone[zone] || [];
+          const isStockout = items.some((item) => item.stock <= 0);
+
+          return (
+            <div key={zone}
+              className={`rounded-xl border-2 p-3 flex flex-col justify-between transition-all duration-300
+                ${isPulsing ? 'animate-zone-pulse' : ''}
+                ${colorState === 'RED' || hasQuarantine || isStockout
+                  ? 'border-danger-500 bg-danger-100'
+                  : colorState === 'YELLOW'
+                    ? 'border-amber-400 bg-amber-50'
+                    : isBelowSafety
+                    ? 'border-amber-300 bg-amber-50'
+                  : 'border-surface-200 bg-surface-50 hover:border-brand-200'
+                }`}
+            >
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-sm font-bold" style={{ color: config.color }}>{zone}</span>
+                <span className="text-lg">{config.icon}</span>
+              </div>
+
+              <div className="text-[10px] text-surface-500 mb-1">{config.label}</div>
+
+              <div className="space-y-1 mt-auto">
+                {items.map((item) => (
+                  <div key={item.id}
+                    className={`flex justify-between items-center text-[10px] px-2 py-1 rounded
+                      ${item.stock <= 0
+                        ? 'bg-danger-50 text-danger-600'
+                        : item.stock < item.safetyStock
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'text-surface-600'}`}
+                  >
+                    <span className="truncate mr-2">{item.name}</span>
+                    <span className="font-bold whitespace-nowrap">
+                      {item.stock}/{item.safetyStock}
+                    </span>
+                  </div>
+                ))}
+                {lots.slice(0, 3).map((lot) => (
+                  <div
+                    key={lot.lot_id}
+                    title={`${lot.batch_code} · ${lot.rack_id}/${lot.bin_code}`}
+                    className={`flex justify-between gap-2 rounded px-2 py-1 text-[10px] ${
+                      ['EXPIRED', 'CRITICAL'].includes(lot.expiry_status)
+                        ? 'bg-danger-50 text-danger-700'
+                        : lot.expiry_status === 'EXPIRING_SOON'
+                          ? 'bg-amber-50 text-amber-700'
+                          : 'bg-brand-50 text-brand-700'
+                    }`}
+                  >
+                    <span className="truncate">{lot.rack_id}/{lot.bin_code}</span>
+                    <span className="whitespace-nowrap font-semibold">
+                      {lot.days_to_expiry < 0
+                        ? 'Expired'
+                        : `${lot.days_to_expiry}d left`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
