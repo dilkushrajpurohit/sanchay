@@ -119,7 +119,7 @@ export default function ExpiryPage() {
   ];
 
   return (
-    <div className="space-y-5 p-6 animate-fade-in">
+    <div className="w-full space-y-5 p-4 md:p-8 animate-fade-in">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-surface-900">Expiry & Batch Tracker</h1>

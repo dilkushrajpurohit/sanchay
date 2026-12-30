@@ -110,6 +110,133 @@ class ExpiryEngineTests(unittest.TestCase):
         self.assertTrue(all(lot["reason_codes"] for lot in plan["chosen_lots"]))
         self.assertEqual(plan["unfilled_quantity"], 0)
 
+    def test_allocate_normalizes_ddmmyyyy_and_tally_relative_period(self):
+        iso_ocr, err_ocr = expiry_engine.normalize_expiry_date("30/12/2026")
+        iso_tally, err_tally = expiry_engine.normalize_expiry_date(
+            None, manufacture_date="2026-12-26", expiry_period="4 Days"
+        )
+        iso_missing, err_missing = expiry_engine.normalize_expiry_date("not-a-date")
+
+        self.assertEqual((iso_ocr, err_ocr), ("2026-12-30", None))
+        self.assertEqual((iso_tally, err_tally), ("2026-12-30", None))
+        self.assertIsNone(iso_missing)
+        self.assertIn("unparseable_expiry_date", err_missing)
+
+    def test_allocate_does_not_hard_block_short_dated_and_surfaces_needs_review(self):
+        result = expiry_engine.allocate_dispatch_batches(
+            [
+                {
+                    "lot_id": "expired",
+                    "batch_code": "EXP-1",
+                    "sku_id": "MILK",
+                    "qty_remaining": 10,
+                    "expiry_date": "2026-12-25",
+                },
+                {
+                    "lot_id": "null-exp",
+                    "batch_code": "NULL-1",
+                    "sku_id": "MILK",
+                    "qty_remaining": 8,
+                    "expiry_date": None,
+                },
+                {
+                    "lot_id": "zero",
+                    "batch_code": "ZERO-1",
+                    "sku_id": "MILK",
+                    "qty_remaining": 0,
+                    "expiry_date": "2027-01-05",
+                },
+                {
+                    "lot_id": "short-dated",
+                    "batch_code": "B-2612-A",
+                    "sku_id": "MILK",
+                    "qty_remaining": 3,
+                    "expiry_date": "30/12/2026",
+                    "manufacture_date": "2026-12-23",
+                    "unit_cost": 50,
+                },
+                {
+                    "lot_id": "tally-rel",
+                    "batch_code": "B-2612-B",
+                    "sku_id": "MILK",
+                    "qty_remaining": 5,
+                    "manufacture_date": "2026-12-28",
+                    "expiry_period": "4 Days",
+                    "unit_cost": 50,
+                },
+            ],
+            5,
+            reference_date="2026-12-28",
+            buyer_avg_daily_take_units=3,
+            avg_daily_sales_units=1,
+            route_name="Route A",
+        )
+
+        self.assertEqual([b["batch_no"] for b in result["allocated_batches"]], ["B-2612-A", "B-2612-B"])
+        self.assertEqual([b["qty_allocated"] for b in result["allocated_batches"]], [3, 2])
+        self.assertEqual(result["shortfall_qty"], 0)
+        self.assertTrue(result["FEFO_compliant"])
+        self.assertEqual([r["batch_no"] for r in result["needs_review"]], ["NULL-1"])
+        reasons = {r["batch_no"]: r["reason"] for r in result["rejected_batches"]}
+        self.assertEqual(reasons["EXP-1"], "expired")
+        self.assertEqual(reasons["NULL-1"], "missing_expiry_date")
+        self.assertEqual(reasons["ZERO-1"], "zero_stock")
+        self.assertTrue(any("Route A" in w for w in result["warnings"]))
+
+    def test_allocate_prefers_buyer_absorbable_and_value_at_risk(self):
+        result = expiry_engine.allocate_dispatch_batches(
+            [
+                {
+                    "lot_id": "lot-low-cost",
+                    "batch_code": "LOW-COST",
+                    "sku_id": "CURD",
+                    "qty_remaining": 10,
+                    "expiry_date": "2026-12-31",
+                    "unit_cost": 10,
+                },
+                {
+                    "lot_id": "lot-high-cost",
+                    "batch_code": "HIGH-COST",
+                    "sku_id": "CURD",
+                    "qty_remaining": 10,
+                    "expiry_date": "2026-12-31",
+                    "unit_cost": 200,
+                },
+            ],
+            4,
+            reference_date="2026-12-28",
+            buyer_avg_daily_take_units=5,
+            avg_daily_sales_units=1,
+        )
+
+        self.assertEqual(result["allocated_batches"][0]["batch_no"], "HIGH-COST")
+        self.assertGreater(
+            result["allocated_batches"][0]["value_at_risk_inr"],
+            0,
+        )
+
+    def test_allocate_strict_buyer_contract_rejects_short_dated(self):
+        result = expiry_engine.allocate_dispatch_batches(
+            [
+                {
+                    "lot_id": "short",
+                    "batch_code": "SHORT",
+                    "sku_id": "MILK",
+                    "qty_remaining": 5,
+                    "expiry_date": "2026-12-29",
+                },
+            ],
+            5,
+            reference_date="2026-12-28",
+            strict_buyer_contract=True,
+            min_shelf_life_days=3,
+        )
+
+        self.assertEqual(result["allocated_batches"], [])
+        self.assertEqual(result["shortfall_qty"], 5)
+        self.assertEqual(result["rejected_batches"][0]["reason"], "buyer_velocity_mismatch")
+        self.assertIn("SHORT: buyer_velocity_mismatch (1d)", result["warnings"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

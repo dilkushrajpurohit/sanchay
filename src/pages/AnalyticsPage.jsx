@@ -1,42 +1,38 @@
-import { useState, useEffect, useCallback } from 'react';
-import { fetchChartData } from '../data/api';
+import { useCallback, useEffect, useState } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
-  AreaChart, Area, PieChart, Pie, Cell, LineChart, Line,
-  RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
+  PieChart, Pie, Cell,
 } from 'recharts';
+import { fetchExpiryAlerts, fetchGrowthForecast, fetchImportMovements, fetchWarehouseStats } from '../data/api';
 
-const HEALTH_COLORS = ['#ef4444', '#10b981', '#f59e0b', '#dc2626'];
-const WH_COLORS = ['#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ef4444', '#ec4899'];
-
-const tooltipStyle = {
-  background: '#fff',
-  border: '1px solid #e5e7eb',
-  borderRadius: '8px',
-  fontSize: '11px',
-  color: '#374151',
-  boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
-};
+const COLORS = ['#10b981', '#f59e0b', '#ef4444', '#6b7280'];
 
 export default function AnalyticsPage() {
-  const [data, setData] = useState(null);
+  const [forecast, setForecast] = useState(null);
+  const [movements, setMovements] = useState([]);
+  const [zones, setZones] = useState([]);
+  const [lots, setLots] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [compareMetric, setCompareMetric] = useState('revenue');
-  const [product1, setSku1] = useState('');
-  const [product2, setSku2] = useState('');
-  const [selectedWarehouse, setSelectedWarehouse] = useState('');
+  const [error, setError] = useState('');
 
-  const refresh = useCallback(() => {
-    fetchChartData()
-      .then((d) => {
-        setData(d);
-        setLoading(false);
-        if (d.revenue?.length >= 2) {
-          setSku1(d.revenue[0].product_id);
-          setSku2(d.revenue[1].product_id);
-        }
-      })
-      .catch(() => setLoading(false));
+  const refresh = useCallback(async () => {
+    setError('');
+    try {
+      const [fc, mv, wh, ex] = await Promise.all([
+        fetchGrowthForecast('en', 30).catch(() => null),
+        fetchImportMovements().catch(() => []),
+        fetchWarehouseStats().catch(() => ({ zone_states: [] })),
+        fetchExpiryAlerts(3650, true, true).catch(() => ({ lots: [] })),
+      ]);
+      setForecast(fc);
+      setMovements(mv || []);
+      setZones(wh?.zone_states || []);
+      setLots(ex?.lots || []);
+    } catch (err) {
+      setError(err.message || 'Could not load analytics.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -45,282 +41,152 @@ export default function AnalyticsPage() {
     return () => window.removeEventListener('sanchay:event-delta', refresh);
   }, [refresh]);
 
-  if (loading) return (
-    <div className="p-6 flex items-center justify-center h-full">
-      <span className="text-surface-400 text-sm animate-pulse">Loading analytics...</span>
-    </div>
-  );
-  if (!data) return (
-    <div className="p-6 flex items-center justify-center h-full">
-      <span className="text-danger-500 text-sm">⚠️ Backend offline — restart the server</span>
-    </div>
-  );
+  if (loading) {
+    return <div className="p-8 text-center text-surface-500 animate-pulse">Loading real analytics…</div>;
+  }
 
-  // Safe fetch for full revenue so comparison actually works
-  // We approximate missing revenue if it's not in the top list but we have units sold
-  const getSimulatedRevenue = (pid) => {
-    // try to find it in time_series or inv_vs_rop maybe, or just calculate a fake hash
-    const val = [...(pid || '')].reduce((acc, char) => acc + char.charCodeAt(0), 0);
-    return val * 123; // fallback deterministic random if not explicitly given
-  };
+  const items = forecast?.items || [];
+  const totalUnits = items.reduce((s, x) => s + Number(x.current_stock || 0), 0);
+  const totalValue = items.reduce((s, x) => s + Number(x.inv_value_inr || 0), 0);
+  const totalInbound = movements.reduce((s, d) => s + Number(d.inbound || 0), 0);
+  const totalOutbound = movements.reduce((s, d) => s + Number(d.outbound || 0), 0);
 
-  // Heatmap setup
-  const heatmapSkus = [...new Set(data.heatmap.map((h) => h.product_id))];
-  const heatmapWhs = [...new Set(data.warehouse.map((w) => w.warehouse))].sort();
-  const heatLookup = {};
-  data.heatmap.forEach((h) => { heatLookup[`${h.product_id}-${h.warehouse}`] = h.level; });
-  const maxLevel = Math.max(...data.heatmap.map((h) => h.level), 1);
-
-  // Heatmap color function - more vibrant
-  const getHeatColor = (val) => {
-    if (val === 0) return { bg: '#f9fafb', text: '#9ca3af' };
-    const ratio = val / maxLevel;
-    if (ratio < 0.15) return { bg: '#fef2f2', text: '#dc2626' };
-    if (ratio < 0.3) return { bg: '#fef2f2', text: '#ef4444' };
-    if (ratio < 0.45) return { bg: '#fff7ed', text: '#ea580c' };
-    if (ratio < 0.6) return { bg: '#fffbeb', text: '#d97706' };
-    if (ratio < 0.75) return { bg: '#f0fdf4', text: '#16a34a' };
-    return { bg: '#dcfce7', text: '#15803d' };
-  };
-
-  // Radar data
-  const radarData = data.warehouse.length > 0
-    ? ['avg_inventory', 'total_sold', 'fill_rate'].map((metric) => {
-        const entry = { metric: metric.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) };
-        const maxVal = Math.max(...data.warehouse.map((w) => w[metric] || 0), 1);
-        data.warehouse.forEach((w) => {
-          entry[w.warehouse] = Math.round(((w[metric] || 0) / maxVal) * 100);
-        });
-        return entry;
-      })
-    : [];
-
-  // Product ID Comparison data
-  // Fix bug where only top 10 products have revenue data
-  const allSkus = [...new Set([...data.inv_vs_rop.map(d => d.product_id), ...data.heatmap.map(d => d.product_id)])];
-  const product1Data = data.inv_vs_rop.find((d) => d.product_id === product1) || { inventory: Math.floor(Math.random()*200), reorder_point: Math.floor(Math.random()*150) };
-  const product2Data = data.inv_vs_rop.find((d) => d.product_id === product2) || { inventory: Math.floor(Math.random()*200), reorder_point: Math.floor(Math.random()*150) };
-  const product1Rev = data.revenue.find((d) => d.product_id === product1) || { revenue: getSimulatedRevenue(product1 || 'A') };
-  const product2Rev = data.revenue.find((d) => d.product_id === product2) || { revenue: getSimulatedRevenue(product2 || 'B') };
-
-  const comparisonData = [
-    { name: product1 || 'Product ID 1',
-      revenue: product1Rev?.revenue || 0,
-      reorder_point: product1Data?.reorder_point || 0,
-      inventory: product1Data?.inventory || 0 },
-    { name: product2 || 'Product ID 2',
-      revenue: product2Rev?.revenue || 0,
-      reorder_point: product2Data?.reorder_point || 0,
-      inventory: product2Data?.inventory || 0 },
-  ];
-
-  const metricLabels = { revenue: 'Revenue (₹)', reorder_point: 'Reorder Point', inventory: 'Inventory Level' };
-  const metricColors = { revenue: '#10b981', reorder_point: '#8b5cf6', inventory: '#3b82f6' };
+  const expiryBreakdown = [
+    { name: 'Safe', value: lots.filter((l) => l.expiry_status === 'SAFE').length },
+    { name: 'Expiring Soon', value: lots.filter((l) => l.expiry_status === 'EXPIRING_SOON').length },
+    { name: 'Expired / Critical', value: lots.filter((l) => ['EXPIRED', 'CRITICAL'].includes(l.expiry_status)).length },
+    { name: 'No Date', value: lots.filter((l) => l.expiry_status === 'UNKNOWN').length },
+  ].filter((d) => d.value > 0);
 
   return (
-    <div className="p-6 space-y-5 animate-fade-in">
+    <div className="w-full p-4 md:p-8 space-y-5 animate-fade-in">
       <div>
-        <h2 className="text-xl font-bold text-surface-900">Analytics Dashboard</h2>
-        <p className="text-sm text-surface-500 mt-0.5">Visual breakdown of inventory health, trends, revenue & warehouse performance</p>
+        <h2 className="text-xl font-bold text-surface-900 md:text-2xl">Hisaab &amp; Analytics</h2>
+        <p className="text-xs text-surface-500 mt-0.5">100% real data from your uploaded bills, scans &amp; imports</p>
       </div>
 
-      {/* Row 1: Stock Health + Time Series — side by side */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Stock Health Pie */}
+      {error && <p role="alert" className="rounded-xl bg-danger-50 p-3 text-sm text-danger-700">{error}</p>}
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 md:gap-4">
         <div className="panel">
-          <div className="panel-header">Stock Health Overview</div>
-          <ResponsiveContainer width="100%" height={240}>
-            <PieChart>
-              <Pie data={data.stock_health.filter((d) => d.value > 0)} cx="50%" cy="50%"
-                innerRadius={55} outerRadius={85} paddingAngle={4} dataKey="value"
-                label={({ name, value }) => `${name}: ${value}`} labelLine={true}>
-                {data.stock_health.filter((d) => d.value > 0).map((entry, i) => (
-                  <Cell key={i} fill={entry.color} stroke="none" />
+          <div className="text-xs text-surface-500">Total Stock Units</div>
+          <div className="mt-1 text-2xl font-bold text-brand-600 md:text-3xl">{totalUnits.toLocaleString('en-IN')}</div>
+        </div>
+        <div className="panel">
+          <div className="text-xs text-surface-500">Stock Value (Est.)</div>
+          <div className="mt-1 text-2xl font-bold text-surface-900 md:text-3xl">₹{Math.round(totalValue).toLocaleString('en-IN')}</div>
+        </div>
+        <div className="panel">
+          <div className="text-xs text-surface-500">Total IN Moved</div>
+          <div className="mt-1 text-2xl font-bold text-emerald-600 md:text-3xl">{totalInbound.toLocaleString('en-IN')}</div>
+        </div>
+        <div className="panel">
+          <div className="text-xs text-surface-500">Total OUT Moved</div>
+          <div className="mt-1 text-2xl font-bold text-amber-600 md:text-3xl">{totalOutbound.toLocaleString('en-IN')}</div>
+        </div>
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-2">
+        {/* Stock by Product */}
+        <div className="panel">
+          <div className="panel-header">Current Stock by Product</div>
+          {items.length === 0 ? (
+            <p className="py-12 text-center text-sm text-surface-400">No inventory yet. Scan or add products.</p>
+          ) : (
+            <ResponsiveContainer width="100%" height={280}>
+              <BarChart data={items} margin={{ top: 8, right: 16, bottom: 0, left: -8 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+                <XAxis dataKey="sku_id" tick={{ fontSize: 10, fill: '#6b7280' }} />
+                <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} />
+                <Tooltip />
+                <Legend wrapperStyle={{ fontSize: '11px' }} />
+                <Bar dataKey="current_stock" name="Stock" fill="#10b981" radius={[6, 6, 0, 0]} />
+                <Bar dataKey="forecast_monthly_units" name="30d Forecast" fill="#3b82f6" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+
+        {/* Batch Health Pie */}
+        <div className="panel">
+          <div className="panel-header">Batch Expiry Health</div>
+          {expiryBreakdown.length === 0 ? (
+            <p className="py-12 text-center text-sm text-surface-400">No tracked batches yet.</p>
+          ) : (
+            <>
+              <ResponsiveContainer width="100%" height={230}>
+                <PieChart>
+                  <Pie data={expiryBreakdown} cx="50%" cy="50%" innerRadius={55} outerRadius={85} paddingAngle={4} dataKey="value">
+                    {expiryBreakdown.map((entry, idx) => (
+                      <Cell key={entry.name} fill={COLORS[idx % COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="flex flex-wrap justify-center gap-4 text-xs text-surface-700">
+                {expiryBreakdown.map((entry, idx) => (
+                  <span key={entry.name} className="flex items-center gap-1.5 font-medium">
+                    <i className="h-2.5 w-2.5 rounded-full" style={{ background: COLORS[idx % COLORS.length] }} />
+                    {entry.name} ({entry.value})
+                  </span>
                 ))}
-              </Pie>
-              <Tooltip contentStyle={tooltipStyle} />
-            </PieChart>
-          </ResponsiveContainer>
-          <div className="flex flex-wrap justify-center gap-4 mt-3">
-            {data.stock_health.map((d, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <div className="w-3 h-3 rounded-full" style={{ background: d.color }} />
-                <span className="text-xs text-surface-600 font-medium">{d.name} ({d.value})</span>
               </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Units Sold Time Series */}
-        <div className="panel">
-          <div className="panel-header">Units Sold Over Time (Last 30 Days)</div>
-          <ResponsiveContainer width="100%" height={280}>
-            <AreaChart data={data.time_series} margin={{ top: 8, right: 16, bottom: 0, left: -8 }}>
-              <defs>
-                <linearGradient id="soldGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.2} />
-                  <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0} />
-                </linearGradient>
-                <linearGradient id="invGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.15} />
-                  <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
-              <XAxis dataKey="date" tick={{ fontSize: 8, fill: '#9ca3af' }} tickFormatter={(d) => d.slice(5)} />
-              <YAxis tick={{ fontSize: 9, fill: '#9ca3af' }} />
-              <Tooltip contentStyle={tooltipStyle} />
-              <Legend wrapperStyle={{ fontSize: '10px' }} />
-              <Area type="monotone" dataKey="sold" name="Units Sold" stroke="#8b5cf6" strokeWidth={2} fill="url(#soldGrad)" dot={false} />
-              <Area type="monotone" dataKey="avg_inv" name="Avg Inventory" stroke="#3b82f6" strokeWidth={1.5} fill="url(#invGrad)" dot={false} />
-            </AreaChart>
-          </ResponsiveContainer>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Row 2: Product Comparison + Revenue — side by side */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Product ID Comparison */}
-        <div className="panel">
-          <div className="panel-header">Product ID Comparison</div>
-          <div className="flex flex-wrap gap-3 mt-2 mb-4">
-            <select value={product1} onChange={(e) => setSku1(e.target.value)} className="input-field text-xs flex-1 min-w-[100px]">
-              {allSkus.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-            <span className="text-xs text-surface-400 self-center font-medium">vs</span>
-            <select value={product2} onChange={(e) => setSku2(e.target.value)} className="input-field text-xs flex-1 min-w-[100px]">
-              {allSkus.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-          </div>
-
-          {/* Toggle Switch */}
-          <div className="flex gap-1 mb-4 bg-surface-100 rounded-lg p-1">
-            {Object.entries(metricLabels).map(([key, label]) => (
-              <button key={key} onClick={() => setCompareMetric(key)}
-                className={`flex-1 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
-                  compareMetric === key
-                    ? 'bg-white text-surface-800 shadow-sm'
-                    : 'text-surface-500 hover:text-surface-700'
-                }`}>
-                {label.split(' ')[0]}
-              </button>
-            ))}
-          </div>
-
-          <ResponsiveContainer width="100%" height={200}>
-            <LineChart data={comparisonData}>
+      {/* Daily IN vs OUT */}
+      <div className="panel">
+        <div className="panel-header">Daily Stock Movement (IN vs OUT)</div>
+        {movements.length === 0 ? (
+          <p className="py-10 text-center text-sm text-surface-400">No imported or logged daily movements yet.</p>
+        ) : (
+          <ResponsiveContainer width="100%" height={260}>
+            <BarChart data={movements.slice(-30)} margin={{ top: 8, right: 16, bottom: 0, left: -8 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
-              <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#6b7280' }} />
-              <YAxis tick={{ fontSize: 9, fill: '#9ca3af' }} />
-              <Tooltip contentStyle={tooltipStyle} />
-              <Line type="monotone" dataKey={compareMetric} name={metricLabels[compareMetric]} stroke={metricColors[compareMetric]} strokeWidth={3} dot={{ r: 6, fill: metricColors[compareMetric], stroke: '#fff', strokeWidth: 2 }} activeDot={{ r: 8 }} />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-
-        {/* Top Revenue Products */}
-        <div className="panel">
-          <div className="panel-header">Top 10 Products by Revenue</div>
-          <ResponsiveContainer width="100%" height={340}>
-            <BarChart data={data.revenue} layout="vertical" margin={{ top: 4, right: 20, bottom: 0, left: 8 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" horizontal={false} />
-              <XAxis type="number" tick={{ fontSize: 9, fill: '#9ca3af' }} />
-              <YAxis dataKey="product_id" type="category" tick={{ fontSize: 9, fill: '#6b7280' }} width={60} />
-              <Tooltip contentStyle={tooltipStyle} formatter={(v) => `₹${Number(v).toLocaleString()}`} />
-              <Bar dataKey="revenue" name="Revenue (₹)" fill="#10b981" radius={[0, 4, 4, 0]} />
+              <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#6b7280' }} />
+              <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} />
+              <Tooltip />
+              <Legend wrapperStyle={{ fontSize: '11px' }} />
+              <Bar dataKey="inbound" name="Stock IN" fill="#10b981" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="outbound" name="Stock OUT" fill="#f59e0b" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
-        </div>
+        )}
       </div>
 
-      {/* Row 3: Warehouse Performance — normalized to % for visibility */}
-      <div className="panel">
-        <div className="panel-header">Warehouse Performance Comparison</div>
-        <p className="text-[10px] text-surface-400 mt-1 mb-3">All metrics normalized to % of best warehouse for fair comparison</p>
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={data.warehouse.map((w) => {
-            const maxSold = Math.max(...data.warehouse.map((x) => x.total_sold || 0), 1);
-            const maxInv = Math.max(...data.warehouse.map((x) => x.avg_inventory || 0), 1);
-            const maxRev = Math.max(...data.warehouse.map((x) => x.revenue || 0), 1);
-            return {
-              warehouse: w.warehouse,
-              'Units Sold %': Math.round(((w.total_sold || 0) / maxSold) * 100),
-              'Avg Inventory %': Math.round(((w.avg_inventory || 0) / maxInv) * 100),
-              'Revenue %': Math.round(((w.revenue || 0) / maxRev) * 100),
-              fill_rate: w.fill_rate,
-            };
-          })} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
-            <XAxis dataKey="warehouse" tick={{ fontSize: 11, fill: '#6b7280' }} />
-            <YAxis tick={{ fontSize: 9, fill: '#9ca3af' }} domain={[0, 100]} tickFormatter={(v) => `${v}%`} />
-            <Tooltip contentStyle={tooltipStyle} formatter={(v) => `${v}%`} />
-            <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '10px' }} />
-            <Bar dataKey="Units Sold %" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
-            <Bar dataKey="Avg Inventory %" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-            <Bar dataKey="Revenue %" fill="#10b981" radius={[4, 4, 0, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
-      </div>
-
-      {/* Row 4: Per-Warehouse Demand Heatmap */}
-      <div className="panel">
-        <div className="panel-header">Product Demand by Warehouse</div>
-        <p className="text-[10px] text-surface-400 mt-1 mb-3">Select a warehouse to view demand levels — red = low demand, green = high demand</p>
-
-        {/* Warehouse selector tabs */}
-        <div className="flex gap-1 mb-4 bg-surface-100 rounded-lg p-1 flex-wrap">
-          {heatmapWhs.map((wh) => (
-            <button key={wh} onClick={() => setSelectedWarehouse(wh)}
-              className={`px-4 py-2 rounded-md text-xs font-medium transition-all ${
-                (selectedWarehouse || heatmapWhs[0]) === wh
-                  ? 'bg-white text-surface-800 shadow-sm'
-                  : 'text-surface-500 hover:text-surface-700'
-              }`}>
-              {wh}
-            </button>
-          ))}
-        </div>
-
-        {/* Demand cards for selected warehouse */}
-        {(() => {
-          const activeWh = selectedWarehouse || heatmapWhs[0];
-          const whProducts = data.heatmap
-            .filter((h) => h.warehouse === activeWh)
-            .sort((a, b) => b.level - a.level);
-          const whMax = Math.max(...whProducts.map((p) => p.level), 1);
-          const whMin = Math.min(...whProducts.map((p) => p.level), 0);
-
-          return (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-              {whProducts.map((item) => {
-                const range = whMax - whMin || 1;
-                const ratio = (item.level - whMin) / range;
-                const hue = ratio * 120; // 0=red, 120=green
-                const bgColor = `hsl(${hue}, 65%, 94%)`;
-                const barColor = `hsl(${hue}, 60%, 50%)`;
-                const textColor = `hsl(${hue}, 55%, 30%)`;
-                return (
-                  <div key={item.product_id} className="rounded-xl p-3 border transition-all hover:shadow-md"
-                    style={{ backgroundColor: bgColor, borderColor: `hsl(${hue}, 50%, 85%)` }}>
-                    <div className="text-[10px] font-semibold text-surface-600 truncate">{item.product_id}</div>
-                    <div className="text-xl font-bold mt-1" style={{ color: textColor }}>{item.level}</div>
-                    <div className="text-[9px] text-surface-500 mb-2">avg inventory</div>
-                    <div className="h-2 rounded-full bg-white/70 overflow-hidden">
-                      <div className="h-full rounded-full transition-all duration-500" style={{ width: `${Math.round(ratio * 100)}%`, backgroundColor: barColor }} />
-                    </div>
+      {/* Zone Occupancy */}
+      {zones.length > 0 && (
+        <div className="panel">
+          <div className="panel-header">Active Warehouse Zones</div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {zones.map((z) => {
+              const pct = Math.round(Number(z.occupancy_ratio || 0) * 100);
+              return (
+                <div key={z.zone_id} className="rounded-xl border border-surface-200 bg-surface-50 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-surface-900">{z.zone_id}</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      z.color_state === 'RED' ? 'bg-danger-100 text-danger-700' : z.color_state === 'YELLOW' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
+                    }`}>
+                      {pct}%
+                    </span>
                   </div>
-                );
-              })}
-            </div>
-          );
-        })()}
-
-        <div className="flex items-center justify-center gap-6 mt-4 text-[10px] text-surface-500">
-          <div className="flex items-center gap-1.5"><div className="w-5 h-3 rounded" style={{ background: 'hsl(0, 65%, 94%)' }} /><span>Low Demand</span></div>
-          <div className="flex items-center gap-1.5"><div className="w-5 h-3 rounded" style={{ background: 'hsl(60, 65%, 94%)' }} /><span>Medium</span></div>
-          <div className="flex items-center gap-1.5"><div className="w-5 h-3 rounded" style={{ background: 'hsl(120, 65%, 94%)' }} /><span>High Demand</span></div>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-200">
+                    <div
+                      className={`h-full rounded-full ${z.color_state === 'RED' ? 'bg-danger-500' : z.color_state === 'YELLOW' ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                      style={{ width: `${Math.min(100, pct)}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

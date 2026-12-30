@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { fetchBusinessEvents } from '../data/api';
 
 const SOURCES = [
@@ -24,10 +25,19 @@ function eventSummary(event) {
 }
 
 export default function EventLedgerPage() {
-  const [source, setSource] = useState('');
+  const [searchParams] = useSearchParams();
+  const [source, setSource] = useState(searchParams.get('source') || '');
+  const [query, setQuery] = useState(searchParams.get('q') || '');
   const [events, setEvents] = useState([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const q = searchParams.get('q');
+    if (q !== null) setQuery(q);
+    const s = searchParams.get('source');
+    if (s !== null) setSource(s);
+  }, [searchParams]);
 
   const refresh = useCallback(async () => {
     setError('');
@@ -53,16 +63,25 @@ export default function EventLedgerPage() {
           <h1 className="text-xl font-bold text-surface-900">Immutable Events Ledger</h1>
           <p className="mt-1 text-sm text-surface-500">Stock changes and imported history, scoped to this business.</p>
         </div>
-        <label className="block">
-          <span className="mb-1 block text-xs font-medium text-surface-600">Filter by source</span>
-          <select
-            value={source}
-            onChange={(event) => setSource(event.target.value)}
-            className="input-field min-h-11 min-w-48"
-          >
-            {SOURCES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select>
-        </label>
+        <div className="flex flex-wrap items-end gap-2">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search party / item…"
+            aria-label="Search events"
+            className="input-field min-w-[180px]"
+          />
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-surface-600">Source</span>
+            <select
+              value={source}
+              onChange={(event) => setSource(event.target.value)}
+              className="input-field min-w-44"
+            >
+              {SOURCES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>
+        </div>
       </header>
 
       {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
@@ -82,7 +101,13 @@ export default function EventLedgerPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-100">
-                {events.map((event) => (
+                {events
+                  .filter((event) => {
+                    const q = query.trim().toLowerCase();
+                    if (!q) return true;
+                    return JSON.stringify(event).toLowerCase().includes(q);
+                  })
+                  .map((event) => (
                   <tr key={event.event_id} className="align-top">
                     <td className="whitespace-nowrap px-4 py-3 text-xs text-surface-500">
                       {new Date(event.created_at || event.timestamp).toLocaleString()}

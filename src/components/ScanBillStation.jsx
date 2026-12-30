@@ -33,6 +33,10 @@ export default function ScanBillStation() {
   const canRecordSupplierBill = ['OWNER', 'ANALYST'].includes(session?.user?.role);
   const isOwner = session?.user?.role === 'OWNER';
   const [managerOverride, setManagerOverride] = useState(false);
+  const [routeName, setRouteName] = useState('');
+  const [buyerDailyTake, setBuyerDailyTake] = useState('');
+  const [strictContract, setStrictContract] = useState(false);
+  const [referenceDate, setReferenceDate] = useState('');
   const language = session?.user?.preferred_language || 'en';
 
   useEffect(() => () => {
@@ -119,21 +123,27 @@ export default function ScanBillStation() {
         })
         : await planDispatchPick({
           destination: documentData.customer_name.trim(),
+          route_name: routeName.trim() || undefined,
+          buyer_avg_daily_take_units: buyerDailyTake.trim() ? Number(buyerDailyTake) : undefined,
+          strict_buyer_contract: strictContract,
+          reference_date: referenceDate || undefined,
           items: items.map((item) => ({
             sku_code: item.sku_code,
             name: item.name,
             quantity: item.quantity,
+            unit_cost_inr: item.unit_cost ? Number(item.unit_cost) : undefined,
           })),
           manager_override: isOwner && managerOverride,
           idempotency_key: documentData.idempotency_key,
         });
-      if (receipt.status === 'NEEDS_REVIEW') {
-        throw new Error(
-          receipt.warnings?.join(' ')
-          || 'No expiry-safe lots can fill this dispatch. Review stock lots or ask the owner.',
-        );
-      }
       if (!isInbound) setPickPlan(receipt);
+      if (receipt.status === 'NEEDS_REVIEW') {
+        setError(
+          receipt.warnings?.join(' ')
+          || 'No eligible non-expired batches available for dispatch.',
+        );
+        return;
+      }
       const action = items.map((item) => `${item.quantity} ${item.unit || 'units'} ${item.name}`).join(', ');
       const party = isInbound ? documentData.supplier_name : documentData.customer_name;
       const voiceLine = isInbound
@@ -313,18 +323,69 @@ export default function ScanBillStation() {
       {error && <p role="alert" className="rounded-lg bg-danger-50 p-3 text-sm text-danger-700">{error}</p>}
       {receiptMessage && <p role="status" className="rounded-lg bg-brand-50 p-3 text-sm text-brand-700">{receiptMessage}</p>}
       {pickPlan && (
-        <div className="space-y-2 rounded-lg border border-surface-200 bg-surface-50 p-3 text-sm">
-          <div className="font-semibold">
-            Dispatch pick · {pickPlan.risk_badge} · P50 {pickPlan.transit_estimate?.transit_days_p50}d /
-            {' '}P90 {pickPlan.transit_estimate?.transit_days_p90}d
+        <div className="space-y-2 rounded-lg border border-surface-200 bg-surface-50 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-surface-900">
+            <span>
+              Dispatch · {pickPlan.status} · {pickPlan.risk_badge}
+              {pickPlan.route ? ` · ${pickPlan.route}` : ''}
+            </span>
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              pickPlan.FEFO_compliant ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'
+            }`}>
+              FEFO: {pickPlan.FEFO_compliant ? 'YES' : 'NO'}
+            </span>
           </div>
-          <p>{pickPlan.explanation?.line || pickPlan.tts_message}</p>
-          {(pickPlan.chosen_lots || []).map((lot) => (
-            <div key={lot.lot_id} className="flex flex-wrap justify-between gap-1 text-xs">
-              <span>{lot.quantity} · {lot.rack_id}/{lot.bin_code} · batch {lot.batch_code}</span>
-              <span>{lot.days_to_expiry}d to expiry · {lot.post_delivery_days_left}d on arrival</span>
+          {(pickPlan.explanation?.line || pickPlan.tts_message) && (
+            <p className="text-surface-700">{pickPlan.explanation?.line || pickPlan.tts_message}</p>
+          )}
+          {pickPlan.shortfall_qty > 0 && (
+            <p className="rounded bg-danger-50 px-2 py-1 font-semibold text-danger-700">
+              Shortfall: {pickPlan.shortfall_qty} units could not be allocated.
+            </p>
+          )}
+          {(pickPlan.allocated_batches || pickPlan.chosen_lots || []).length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-surface-500">Allocated Batches</div>
+              {(pickPlan.allocated_batches || pickPlan.chosen_lots || []).map((lot) => (
+                <div key={`${lot.lot_id}-${lot.batch_no || lot.batch_code}`} className="rounded border border-surface-200 bg-white px-2.5 py-1.5">
+                  <div className="flex flex-wrap justify-between gap-1 font-semibold text-surface-800">
+                    <span>{lot.qty_allocated ?? lot.quantity} × {lot.batch_no || lot.batch_code}</span>
+                    <span>
+                      {lot.days_left ?? lot.days_to_expiry}d left
+                      {lot.score != null ? ` · Score ${lot.score}` : ''}
+                      {lot.value_at_risk_inr > 0 ? ` · ₹${Number(lot.value_at_risk_inr).toLocaleString('en-IN')} risk` : ''}
+                    </span>
+                  </div>
+                  {lot.reason && <div className="mt-0.5 text-[10px] text-surface-500">{lot.reason}</div>}
+                </div>
+              ))}
             </div>
-          ))}
+          )}
+          {(pickPlan.needs_review || []).length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-700">Needs Review (Missing / Invalid Expiry)</div>
+              {pickPlan.needs_review.map((row) => (
+                <div key={row.lot_id || row.batch_no} className="rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
+                  {row.batch_no}: {row.qty_on_hand} units — {row.detail || row.reason}
+                </div>
+              ))}
+            </div>
+          )}
+          {(pickPlan.rejected_batches || []).length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-danger-700">Rejected / Skipped Batches</div>
+              {pickPlan.rejected_batches.map((row) => (
+                <div key={`${row.lot_id || row.batch_no}-${row.reason}`} className="rounded bg-danger-50 px-2 py-1 text-[11px] text-danger-800">
+                  {row.batch_no}: {row.reason}{row.days_left != null ? ` (${row.days_left}d)` : ''}
+                </div>
+              ))}
+            </div>
+          )}
+          {(pickPlan.warnings || []).length > 0 && (
+            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-amber-800">
+              {pickPlan.warnings.map((w, idx) => <li key={idx}>{w}</li>)}
+            </ul>
+          )}
         </div>
       )}
       {undoReceipt && (
@@ -413,6 +474,41 @@ export default function ScanBillStation() {
                   onChange={(event) => updateDocument('truck_plate', event.target.value)}
                 />
               </label>
+              <details className="rounded-lg border border-surface-200 bg-surface-50 p-2.5 text-xs">
+                <summary className="cursor-pointer font-medium text-surface-700">Dispatch options (route / velocity / strict contract)</summary>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <input
+                    className="input-field text-xs"
+                    placeholder="Route name (e.g. Route A)"
+                    value={routeName}
+                    onChange={(e) => setRouteName(e.target.value)}
+                  />
+                  <input
+                    className="input-field text-xs"
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="Buyer daily take (units/day)"
+                    value={buyerDailyTake}
+                    onChange={(e) => setBuyerDailyTake(e.target.value)}
+                  />
+                  <input
+                    className="input-field text-xs"
+                    type="date"
+                    aria-label="Reference date"
+                    value={referenceDate}
+                    onChange={(e) => setReferenceDate(e.target.value)}
+                  />
+                  <label className="flex items-center gap-1.5 text-[11px] text-surface-700">
+                    <input
+                      type="checkbox"
+                      checked={strictContract}
+                      onChange={(e) => setStrictContract(e.target.checked)}
+                    />
+                    Strict buyer contract
+                  </label>
+                </div>
+              </details>
             </>
           )}
           <div className="space-y-2">

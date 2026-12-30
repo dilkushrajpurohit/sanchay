@@ -29,6 +29,7 @@ EVENT_TYPES = {
     "INVENTORY_DAMAGED",
     "COUNTERFEIT_FLAG",
     "LOT_PICK_ALLOCATED",
+    "DISPATCH",
     "EXPIRY_QUARANTINED",
     "DATA_IMPORT",
 }
@@ -240,7 +241,7 @@ def _quantity(value: object) -> float:
 
 def _items_for_event(event_type: str, payload: dict) -> list[dict]:
     if event_type in {
-        "BILL_CAPTURED", "TRUCK_DISPATCHED", "LOT_PICK_ALLOCATED",
+        "BILL_CAPTURED", "TRUCK_DISPATCHED", "LOT_PICK_ALLOCATED", "DISPATCH",
         "EXPIRY_QUARANTINED", "DATA_IMPORT",
     }:
         key = (
@@ -365,14 +366,14 @@ def _normalize_payload(
             "in" if event_type in {"SCAN_IN", "BILL_CAPTURED"}
             else "out" if event_type in {
                 "SCAN_OUT", "VOICE_SALE", "TRUCK_DISPATCHED", "INVENTORY_DAMAGED",
-                "LOT_PICK_ALLOCATED",
+                "LOT_PICK_ALLOCATED", "DISPATCH",
             }
             else "quarantine" if event_type == "EXPIRY_QUARANTINED"
             else str(item.get("direction") or payload.get("direction") or "").casefold()
             if event_type == "DATA_IMPORT"
             else str(item.get("direction") or payload.get("direction") or "in").casefold()
         )
-        if event_type in {"VOICE_ADJUSTMENT", "LOT_PICK_ALLOCATED", "DATA_IMPORT"} and direction not in {"in", "out"}:
+        if event_type in {"VOICE_ADJUSTMENT", "LOT_PICK_ALLOCATED", "DISPATCH", "DATA_IMPORT"} and direction not in {"in", "out"}:
             raise ValueError("Inventory direction must be 'in' or 'out'.")
         if event_type in {"COUNTERFEIT_FLAG", "EXPIRY_QUARANTINED"}:
             direction = "quarantine"
@@ -1093,6 +1094,7 @@ def _operation_field(event_type: str) -> str | None:
         "INVENTORY_DAMAGED": "scans_out",
         "BILL_CAPTURED": "bills_captured",
         "LOT_PICK_ALLOCATED": "trucks_out",
+        "DISPATCH": "trucks_out",
         "COUNTERFEIT_FLAG": "fake_flags",
     }.get(event_type)
 
@@ -1866,7 +1868,7 @@ def _delta(
         "post_commit_hooks": {
             "forecast_refresh": event["event_type"] in {
                 "SCAN_IN", "SCAN_OUT", "BILL_CAPTURED", "TRUCK_DISPATCHED",
-                "VOICE_SALE", "VOICE_ADJUSTMENT", "INVENTORY_DAMAGED", "LOT_PICK_ALLOCATED",
+                "VOICE_SALE", "VOICE_ADJUSTMENT", "INVENTORY_DAMAGED", "LOT_PICK_ALLOCATED", "DISPATCH",
                 "EXPIRY_QUARANTINED", "DATA_IMPORT",
             },
             "counterfeit_recheck": event["event_type"] in {

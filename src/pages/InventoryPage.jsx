@@ -1,30 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
-import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
-import 'leaflet/dist/leaflet.css';
-import L from 'leaflet';
 import {
   deleteInventoryLot,
-  fetchAvailableInputs,
   fetchExpiryAlerts,
   fetchInventory,
-  predictDemand,
 } from '../data/api';
 import EditLotModal from '../components/EditLotModal';
-
-delete L.Icon.Default.prototype._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
-  iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
-  shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
-});
-
-const warehouseLocations = [
-  { id: 'WH-001', name: 'Mumbai Central', lat: 19.076, lng: 72.8777 },
-  { id: 'WH-002', name: 'Delhi NCR', lat: 28.7041, lng: 77.1025 },
-  { id: 'WH-003', name: 'Bangalore Hub', lat: 12.9716, lng: 77.5946 },
-  { id: 'WH-004', name: 'Chennai Port', lat: 13.0827, lng: 80.2707 },
-  { id: 'WH-005', name: 'Kolkata East', lat: 22.5726, lng: 88.3639 },
-];
+import WarehousePitchMap from '../components/WarehousePitchMap';
+import GrowthForecastCard from '../components/GrowthForecastCard';
 
 export default function InventoryPage() {
   const [allData, setAllData] = useState([]);
@@ -36,12 +18,6 @@ export default function InventoryPage() {
   const [filter, setFilter] = useState('');
   const [loading, setLoading] = useState(true);
 
-  // Prediction form
-  const [inputs, setInputs] = useState({ products: [], warehouses: [] });
-  const [form, setForm] = useState({ product_id: '', warehouse_id: '', promotion: 0, lead_time: 14 });
-  const [prediction, setPrediction] = useState(null);
-  const [predLoading, setPredLoading] = useState(false);
-
   const refreshInventory = useCallback(() => {
     fetchInventory(10000).then((res) => {
       setAllData(res.data || []);
@@ -50,7 +26,6 @@ export default function InventoryPage() {
     fetchExpiryAlerts(3650, true, true)
       .then((res) => setLots(res.lots || []))
       .catch(() => {});
-    fetchAvailableInputs().then(setInputs).catch(() => {});
   }, []);
 
   const handleDeleteLot = async (lotId) => {
@@ -70,24 +45,6 @@ export default function InventoryPage() {
     return () => window.removeEventListener('sanchay:event-delta', refreshInventory);
   }, [refreshInventory]);
 
-  useEffect(() => {
-    if (inputs.products.length && !form.product_id) {
-      setForm((f) => ({ ...f, product_id: inputs.products[0], warehouse_id: inputs.warehouses[0] }));
-    }
-  }, [inputs]);
-
-  const handlePredict = async (e) => {
-    e.preventDefault();
-    setPredLoading(true);
-    try {
-      const res = await predictDemand(form);
-      setPrediction(res);
-    } catch (err) {
-      setPrediction({ error: err.message });
-    }
-    setPredLoading(false);
-  };
-
   // Filter data by search term
   const q = filter.toLowerCase().trim();
   const filtered = q
@@ -100,7 +57,7 @@ export default function InventoryPage() {
     : allData;
 
   return (
-    <div className="p-6 space-y-5 animate-fade-in">
+    <div className="w-full p-4 md:p-8 space-y-5 animate-fade-in">
       <div>
         <h2 className="text-xl font-bold text-surface-900">Inventory & Predictions</h2>
         <p className="text-sm text-surface-500 mt-0.5">Master list, warehouse map, and demand predictor</p>
@@ -193,7 +150,65 @@ export default function InventoryPage() {
           />
         </div>
         {batchError && <p role="alert" className="mb-2 rounded-lg bg-danger-50 p-2 text-xs text-danger-700">{batchError}</p>}
-        <div className="overflow-x-auto rounded-lg border border-surface-200" style={{ maxHeight: '340px', overflowY: 'auto' }}>
+        {/* Mobile visual cards (zero horizontal overflow) */}
+        <div className="space-y-2.5 md:hidden">
+          {lots
+            .filter((lot) => {
+              const bq = batchFilter.trim().toLowerCase();
+              if (!bq) return true;
+              return [lot.sku_id, lot.batch_code, lot.zone_id, lot.rack_id, lot.bin_code]
+                .some((v) => String(v || '').toLowerCase().includes(bq));
+            })
+            .map((lot) => (
+              <article key={lot.lot_id} className="rounded-2xl border border-surface-200 bg-surface-50 p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-100 text-xl">📦</span>
+                    <div className="min-w-0">
+                      <div className="truncate text-base font-bold text-surface-900">{lot.sku_id}</div>
+                      <div className="truncate text-xs text-surface-500">
+                        {lot.batch_code || lot.lot_id} · {lot.expiry_date ? String(lot.expiry_date).slice(0, 10) : 'No expiry'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="text-xl font-bold text-brand-700">{Number(lot.qty_remaining || 0).toLocaleString()}</div>
+                    <div className="text-[10px] text-surface-500">{lot.zone_id}</div>
+                  </div>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingLot(lot)}
+                    className="min-h-[48px] rounded-xl border border-surface-300 bg-white text-sm font-bold text-surface-800"
+                  >
+                    ✏️ Edit
+                  </button>
+                  {confirmDeleteId === lot.lot_id ? (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLot(lot.lot_id)}
+                      className="min-h-[48px] rounded-xl bg-danger-600 text-sm font-bold text-white"
+                    >
+                      Confirm
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(lot.lot_id)}
+                      className="min-h-[48px] rounded-xl border border-danger-200 bg-danger-50 text-sm font-bold text-danger-700"
+                    >
+                      🗑️ Delete
+                    </button>
+                  )}
+                </div>
+              </article>
+            ))}
+          {!lots.length && <p className="py-6 text-center text-sm text-surface-400">No batches found</p>}
+        </div>
+
+        {/* Desktop full-width table */}
+        <div className="hidden md:block overflow-x-auto rounded-lg border border-surface-200" style={{ maxHeight: '380px', overflowY: 'auto' }}>
           <table className="w-full min-w-[700px] text-xs">
             <thead className="sticky top-0 z-10 bg-surface-50 text-[10px] uppercase tracking-wider text-surface-500">
               <tr>
@@ -282,104 +297,13 @@ export default function InventoryPage() {
         />
       )}
 
-      {/* Two column: Map + Predictor */}
+      {/* Two column: Map + Live Growth Forecast */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 relative z-0">
-        {/* Warehouse Map */}
-        <div className="panel" style={{ minHeight: '380px' }}>
-          <div className="panel-header">
-            <svg className="w-4 h-4 text-brand-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
-            </svg>
-            Warehouse Locations
-          </div>
-          <div className="flex-1 rounded-lg overflow-hidden border border-surface-200" style={{ height: '320px' }}>
-            <MapContainer center={[20.5937, 78.9629]} zoom={5} style={{ height: '100%', width: '100%' }}>
-              <TileLayer
-                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                attribution='&copy; OpenStreetMap'
-              />
-              {warehouseLocations.map((wh) => (
-                <Marker key={wh.id} position={[wh.lat, wh.lng]}>
-                  <Popup><b>{wh.id}</b><br />{wh.name}</Popup>
-                </Marker>
-              ))}
-            </MapContainer>
-          </div>
-        </div>
+        {/* Warehouse Map + Pitch Me Warehouse */}
+        <WarehousePitchMap />
 
-        {/* Demand Predictor */}
-        <div className="panel">
-          <div className="panel-header">
-            <svg className="w-4 h-4 text-info-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-            </svg>
-            Demand Predictor
-          </div>
-
-          <form onSubmit={handlePredict} className="space-y-4 mt-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-medium text-surface-600 block mb-1">Product ID</label>
-                <select value={form.product_id} onChange={(e) => setForm({ ...form, product_id: e.target.value })}
-                  className="input-field w-full text-sm">
-                  {inputs.products.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-surface-600 block mb-1">Warehouse</label>
-                <select value={form.warehouse_id} onChange={(e) => setForm({ ...form, warehouse_id: e.target.value })}
-                  className="input-field w-full text-sm">
-                  {inputs.warehouses.map((w) => <option key={w} value={w}>{w}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-surface-600 block mb-1">Lead Time (days)</label>
-                <input type="number" value={form.lead_time} onChange={(e) => setForm({ ...form, lead_time: e.target.value === '' ? '' : parseInt(e.target.value) })}
-                  className="input-field w-full text-sm" />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-surface-600 block mb-1">Promotion?</label>
-                <select value={form.promotion} onChange={(e) => setForm({ ...form, promotion: parseInt(e.target.value) })}
-                  className="input-field w-full text-sm">
-                  <option value={0}>No</option>
-                  <option value={1}>Yes</option>
-                </select>
-              </div>
-            </div>
-            <button type="submit" disabled={predLoading} className="btn-primary w-full">
-              {predLoading ? 'Predicting...' : '🔮 Predict Demand'}
-            </button>
-          </form>
-
-          {prediction && !prediction.error && (
-            <div className="mt-4 bg-surface-50 rounded-xl border border-surface-200 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs text-surface-500">{prediction.product_id} @ {prediction.warehouse_id}</span>
-                <span className={`badge ${
-                  prediction.risk_level === 'HIGH' ? 'badge-danger' : prediction.risk_level === 'MODERATE' ? 'badge-warning' : 'badge-success'
-                }`}>{prediction.risk_level} Risk</span>
-              </div>
-              <div className="grid grid-cols-3 gap-3 text-center">
-                <div><div className="text-lg font-bold text-info-600">{prediction.predicted_daily_demand}</div>
-                  <div className="text-[9px] text-surface-400 uppercase">Predicted</div></div>
-                <div><div className="text-lg font-bold text-brand-600">{prediction.dynamic_reorder_point}</div>
-                  <div className="text-[9px] text-surface-400 uppercase">Reorder</div></div>
-                <div><div className="text-lg font-bold text-surface-800">{prediction.current_inventory}</div>
-                  <div className="text-[9px] text-surface-400 uppercase">Stock</div></div>
-              </div>
-              <div className="bg-white rounded-lg border border-surface-200 p-2.5 text-xs text-surface-600">
-                💡 {prediction.suggested_action}
-              </div>
-            </div>
-          )}
-          {prediction && prediction.error && (
-            <div className="mt-4 bg-danger-50 rounded-xl border border-danger-200 p-4 text-sm text-danger-700">
-              ⚠️ {prediction.error}
-            </div>
-          )}
-        </div>
+        {/* Real Database Forecast */}
+        <GrowthForecastCard />
       </div>
     </div>
   );

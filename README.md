@@ -1,6 +1,6 @@
 # 📦 Sanchay
 
-A high-performance, multi-page supply chain management platform built for the **Navonmesh 24hrs Hackathon**. This dashboard provides real-time visibility into warehouse operations, fleet logistics, and inventory health, powered by computer vision and machine learning.
+A real-world supply chain, warehouse, and inventory management platform currently in **pilot deployment**. This dashboard provides real-time visibility into warehouse operations, fleet logistics, and inventory health, powered by computer vision, OCR, and machine learning.
 
 ![Dashboard Preview](public/vite.svg)
 
@@ -42,7 +42,7 @@ A high-performance, multi-page supply chain management platform built for the **
 ## 📂 Project Structure
 
 ```text
-semicolons/
+sanchay/
 ├── src/
 │   ├── pages/         # React Views (Home, Inventory, Analytics, Vision, etc.)
 │   ├── components/    # Reusable UI Modules (Sidebar, Charts, Maps)
@@ -113,15 +113,15 @@ The frontend runs on `http://localhost:5173/` and the backend on `http://localho
 - Supplier bills add stock and retain supplier/rate history; customer challans dispatch stock and record the customer/truck details. Reuse an `idempotency_key` when retrying an event.
 - `POST /api/events/{event_id}/undo` compensates for a recent event; `POST /api/events/{event_id}/confirm` resolves supplier or quantity exceptions. Owners can close the day with `POST /api/events/close-day`.
 - The web client queues unsent events in IndexedDB and replays them FIFO when connectivity returns. A closed daily ledger rejects new events for that business day.
-- Gate hardware, external market feeds, and downstream forecasting/PO workers are not connected in this local demo; the API records their submitted event payloads and queues applicable hooks.
+- Gate hardware, external market feeds, and downstream forecasting/PO workers are not connected in this pilot deployment; the API records their submitted event payloads and queues applicable hooks.
 
 ---
 
 ## ☁️ Cloud Deployment
 
-- **Frontend:** Deployed to Vercel via GitHub continuous integration. Ensure the `VITE_API_BASE` environment variable is mapped to your backend URL.
+- **Frontend:** Deployed to Vercel via continuous deployment. Ensure the `VITE_API_BASE` environment variable is mapped to your backend URL.
 - **Backend:** Deployed to Render. Make sure the Root Directory is set to `python/` and the Start Command is `uvicorn main:app --host 0.0.0.0 --port $PORT`.
 
 ---
 
-Built with 🦾 for the **Navonmesh 24hrs Hackathon**.
+Sanchay — Pilot Supply Chain & Inventory Management Platform.

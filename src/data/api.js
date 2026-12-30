@@ -668,3 +668,172 @@ export async function deleteInventoryLot(lotId) {
   }));
   return result;
 }
+
+export async function fetchShops() {
+  const res = await apiFetch(`${API_BASE}/api/shops`);
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not load shops: ${res.status}`);
+  return result.shops || [];
+}
+
+export async function createShop(payload) {
+  const res = await apiFetch(`${API_BASE}/api/shops`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not add shop: ${res.status}`);
+  return result.shop;
+}
+
+export async function updateShop(shopId, payload) {
+  const res = await apiFetch(`${API_BASE}/api/shops/${encodeURIComponent(shopId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not update shop: ${res.status}`);
+  return result.shop;
+}
+
+export async function deleteShop(shopId) {
+  const res = await apiFetch(`${API_BASE}/api/shops/${encodeURIComponent(shopId)}`, {
+    method: 'DELETE',
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not delete shop: ${res.status}`);
+  return result;
+}
+
+export async function fetchWmsGodowns() {
+  const res = await apiFetch(`${API_BASE}/api/wms/godowns`);
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not load godowns: ${res.status}`);
+  return result.godowns || [];
+}
+
+export async function fetchWmsTrucks() {
+  const res = await apiFetch(`${API_BASE}/api/wms/trucks`);
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not load trucks: ${res.status}`);
+  return result.trucks || [];
+}
+
+export async function addWmsTruck(payload) {
+  const res = await apiFetch(`${API_BASE}/api/wms/trucks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not add truck: ${res.status}`);
+  return result.truck;
+}
+
+export async function updateWmsTruckStatus(truckId, status) {
+  const res = await apiFetch(`${API_BASE}/api/wms/trucks/${encodeURIComponent(truckId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not update truck status: ${res.status}`);
+  return result.truck;
+}
+
+export async function fetchWmsOrders(limit = 20) {
+  const res = await apiFetch(`${API_BASE}/api/wms/orders?limit=${limit}`);
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not load dispatch orders: ${res.status}`);
+  return result.orders || [];
+}
+
+export async function runWmsBillOut(payload) {
+  const res = await apiFetch(`${API_BASE}/api/wms/bill-out`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Bill out failed: ${res.status}`);
+  if (payload.commit && result.event_id) {
+    window.dispatchEvent(new CustomEvent('sanchay:event-delta', {
+      detail: { event_id: result.event_id, order_id: result.order_id },
+    }));
+  }
+  return result;
+}
+
+export async function fetchLiveAlerts() {
+  const res = await apiFetch(`${API_BASE}/api/alerts/live`);
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not load alerts: ${res.status}`);
+  return result;
+}
+
+export async function createCustomAlert(payload) {
+  const res = await apiFetch(`${API_BASE}/api/alerts/custom`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not create alert: ${res.status}`);
+  return result.alert;
+}
+
+export async function deleteCustomAlert(alertId) {
+  const res = await apiFetch(`${API_BASE}/api/alerts/custom/${encodeURIComponent(alertId)}`, {
+    method: 'DELETE',
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not delete alert: ${res.status}`);
+  return result;
+}
+
+export async function updateWmsOrderStatus(orderId, status) {
+  const res = await apiFetch(`${API_BASE}/api/wms/orders/${encodeURIComponent(orderId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not update order status: ${res.status}`);
+  window.dispatchEvent(new CustomEvent('sanchay:event-delta', {
+    detail: { order_id: orderId, status },
+  }));
+  return result;
+}
+
+export async function pitchWarehouseLocation(coords = {}) {
+  const res = await apiFetch(`${API_BASE}/api/wms/pitch-warehouse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(coords),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not compute warehouse pitch: ${res.status}`);
+  return result;
+}
+
+export async function fetchGrowthForecast(language = 'en', horizonDays = 30) {
+  const res = await apiFetch(
+    `${API_BASE}/api/forecast/growth?language=${encodeURIComponent(language)}&horizon_days=${horizonDays}`,
+  );
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Could not load growth forecast: ${res.status}`);
+  return result;
+}
+
+export async function askAssistant(question, language = 'auto', history = []) {
+  const res = await apiFetch(`${API_BASE}/api/assistant/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question, language, history }),
+  });
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.detail || `Assistant failed: ${res.status}`);
+  return result;
+}

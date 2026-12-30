@@ -73,6 +73,19 @@ def initialize_auth(database_path: str = DATABASE_PATH) -> None:
                 revoked INTEGER NOT NULL DEFAULT 0
             );
 
+            CREATE TABLE IF NOT EXISTS shops (
+                shop_id TEXT PRIMARY KEY,
+                business_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                shop_type TEXT NOT NULL DEFAULT 'SHOP'
+                    CHECK (shop_type IN ('SHOP', 'GODOWN', 'WAREHOUSE')),
+                city TEXT NOT NULL DEFAULT '',
+                zone_id TEXT NOT NULL DEFAULT '',
+                latitude REAL,
+                longitude REAL,
+                created_at TEXT NOT NULL
+            );
+
             """
         )
         user_columns = {
@@ -98,6 +111,12 @@ def initialize_auth(database_path: str = DATABASE_PATH) -> None:
                 connection.execute(
                     f"ALTER TABLE business_profiles ADD COLUMN {column} {definition}"
                 )
+        shop_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(shops)")
+        }
+        for col, defn in (("latitude", "REAL"), ("longitude", "REAL")):
+            if col not in shop_columns:
+                connection.execute(f"ALTER TABLE shops ADD COLUMN {col} {defn}")
         for profile in connection.execute(
             "SELECT business_id, business_category, unit_presets_json FROM business_profiles"
         ):
@@ -548,3 +567,112 @@ def _b64encode(value: bytes) -> str:
 
 def _b64decode(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def list_shops(business_id: str, database_path: str = DATABASE_PATH) -> list[dict]:
+    initialize_auth(database_path)
+    with _connect(database_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT shop_id, business_id, name, shop_type, city, zone_id, latitude, longitude, created_at
+            FROM shops
+            WHERE business_id = ?
+            ORDER BY created_at ASC
+            """,
+            (business_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def create_shop(
+    business_id: str,
+    *,
+    name: str,
+    shop_type: str = "SHOP",
+    city: str = "",
+    zone_id: str = "",
+    latitude: float | None = None,
+    longitude: float | None = None,
+    database_path: str = DATABASE_PATH,
+) -> dict:
+    initialize_auth(database_path)
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("Shop or godown name is required.")
+    clean_type = shop_type.strip().upper()
+    if clean_type not in {"SHOP", "GODOWN", "WAREHOUSE"}:
+        raise ValueError("shop_type must be SHOP, GODOWN, or WAREHOUSE.")
+    shop_id = str(uuid.uuid4())
+    created_at = _timestamp(_now())
+    with _connect(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO shops (shop_id, business_id, name, shop_type, city, zone_id, latitude, longitude, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (shop_id, business_id, clean_name, clean_type, city.strip(), zone_id.strip(), latitude, longitude, created_at),
+        )
+        row = connection.execute(
+            "SELECT * FROM shops WHERE shop_id = ?", (shop_id,)
+        ).fetchone()
+    return dict(row)
+
+
+def update_shop(
+    business_id: str,
+    shop_id: str,
+    *,
+    name: str | None = None,
+    shop_type: str | None = None,
+    city: str | None = None,
+    zone_id: str | None = None,
+    database_path: str = DATABASE_PATH,
+) -> dict:
+    initialize_auth(database_path)
+    with _connect(database_path) as connection:
+        existing = connection.execute(
+            "SELECT * FROM shops WHERE business_id = ? AND shop_id = ?",
+            (business_id, shop_id),
+        ).fetchone()
+        if not existing:
+            raise LookupError("Shop or godown not found.")
+        new_name = (name if name is not None else existing["name"]).strip()
+        if not new_name:
+            raise ValueError("Shop or godown name is required.")
+        new_type = (shop_type if shop_type is not None else existing["shop_type"]).strip().upper()
+        if new_type not in {"SHOP", "GODOWN", "WAREHOUSE"}:
+            raise ValueError("shop_type must be SHOP, GODOWN, or WAREHOUSE.")
+        new_city = (city if city is not None else existing["city"]).strip()
+        new_zone = (zone_id if zone_id is not None else existing["zone_id"]).strip()
+        connection.execute(
+            """
+            UPDATE shops
+            SET name = ?, shop_type = ?, city = ?, zone_id = ?
+            WHERE business_id = ? AND shop_id = ?
+            """,
+            (new_name, new_type, new_city, new_zone, business_id, shop_id),
+        )
+        row = connection.execute(
+            "SELECT * FROM shops WHERE shop_id = ?", (shop_id,)
+        ).fetchone()
+    return dict(row)
+
+
+def delete_shop(
+    business_id: str,
+    shop_id: str,
+    database_path: str = DATABASE_PATH,
+) -> dict:
+    initialize_auth(database_path)
+    with _connect(database_path) as connection:
+        existing = connection.execute(
+            "SELECT * FROM shops WHERE business_id = ? AND shop_id = ?",
+            (business_id, shop_id),
+        ).fetchone()
+        if not existing:
+            raise LookupError("Shop or godown not found.")
+        connection.execute(
+            "DELETE FROM shops WHERE business_id = ? AND shop_id = ?",
+            (business_id, shop_id),
+        )
+    return {"deleted": True, "shop_id": shop_id, "name": existing["name"]}

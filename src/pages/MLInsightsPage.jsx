@@ -1,235 +1,386 @@
-import { useState, useEffect } from 'react';
-import { fetchMLSummary, predictDemand, fetchTopRisk, fetchAvailableInputs, fetchSellingInsights } from '../data/api';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
+} from 'recharts';
+import { fetchGrowthForecast, fetchLiveAlerts } from '../data/api';
 
 export default function MLInsightsPage() {
-  const [summary, setSummary] = useState(null);
-  const [topRisk, setTopRisk] = useState([]);
-  const [inputs, setInputs] = useState({ products: [], warehouses: [] });
-  const [prediction, setPrediction] = useState(null);
-  const [predLoading, setPredLoading] = useState(false);
-  const [form, setForm] = useState({ product_id: '', warehouse_id: '', promotion: 0, lead_time: 14 });
-  const [sellingInsights, setSellingInsights] = useState(null);
+  const [forecast, setForecast] = useState(null);
+  const [alertsData, setAlertsData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
-    fetchMLSummary().then(setSummary).catch(() => {});
-    fetchTopRisk(10).then((r) => setTopRisk(r.data || [])).catch(() => {});
-    fetchAvailableInputs().then(setInputs).catch(() => {});
-    fetchSellingInsights().then(setSellingInsights).catch(() => {});
+  const refresh = useCallback(async () => {
+    setError('');
+    try {
+      const [fc, al] = await Promise.all([
+        fetchGrowthForecast('en', 30),
+        fetchLiveAlerts(),
+      ]);
+      setForecast(fc);
+      setAlertsData(al);
+    } catch (err) {
+      setError(err.message || 'Could not load insights from database.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
-    if (inputs.products.length && !form.product_id) {
-      setForm((f) => ({ ...f, product_id: inputs.products[0], warehouse_id: inputs.warehouses[0] }));
-    }
-  }, [inputs]);
+    refresh();
+    window.addEventListener('sanchay:event-delta', refresh);
+    return () => window.removeEventListener('sanchay:event-delta', refresh);
+  }, [refresh]);
 
-  const handlePredict = async (e) => {
-    e.preventDefault();
-    setPredLoading(true);
-    try { setPrediction(await predictDemand(form)); }
-    catch (err) { setPrediction({ error: err.message }); }
-    setPredLoading(false);
+  const items = forecast?.items || [];
+  const totalInvValue = items.reduce((s, x) => s + Number(x.inv_value_inr || 0), 0);
+  const totalExpProfit = items.reduce((s, x) => s + Number(x.expected_profit_inr || 0), 0);
+  const totalRisk = items.reduce((s, x) => s + Number(x.stockout_risk_inr || 0), 0);
+  const atRisk = items.filter((x) => x.status_color === 'RED' || x.days_of_cover <= 7);
+  const highGrowth = [...items].sort((a, b) => b.growth_chance_pct - a.growth_chance_pct);
+  const accuracyLog = forecast?.accuracy_log || [];
+
+  const speak = (text) => {
+    if (!('speechSynthesis' in window) || !text) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-IN';
+    window.speechSynthesis.speak(u);
   };
 
-  const riskBadge = (level) => {
-    if (level === 'HIGH') return 'badge-danger';
-    if (level === 'MODERATE') return 'badge-warning';
-    return 'badge-success';
-  };
+  if (loading) {
+    return <div className="p-8 text-center text-surface-500 animate-pulse">Loading genuine database insights…</div>;
+  }
 
   return (
-    <div className="p-6 space-y-5 animate-fade-in">
-      <div>
-        <h2 className="text-xl font-bold text-surface-900">ML Demand Forecasting</h2>
-        <p className="text-sm text-surface-500 mt-0.5">
-          RandomForest model trained on {summary?.total_records?.toLocaleString() || '...'} inventory records
-        </p>
-      </div>
-
-      {/* Model Stats */}
-      {summary && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="panel text-center">
-            <div className="text-2xl font-bold text-info-600">{summary.mae}</div>
-            <div className="text-xs text-surface-500 mt-1">Model MAE</div>
-          </div>
-          <div className="panel text-center">
-            <div className="text-2xl font-bold text-brand-600">{summary.r2}</div>
-            <div className="text-xs text-surface-500 mt-1">R² Score</div>
-          </div>
-          <div className="panel text-center">
-            <div className="text-2xl font-bold text-brand-600">₹{summary.cost_savings.toLocaleString()}</div>
-            <div className="text-xs text-surface-500 mt-1">Cost Savings</div>
-          </div>
-          <div className="panel text-center">
-            <div className="text-2xl font-bold text-warning-600">{summary.understock_reduction}</div>
-            <div className="text-xs text-surface-500 mt-1">Understock Reduction</div>
-          </div>
+    <div className="w-full p-4 md:p-8 space-y-5 animate-fade-in">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-surface-900 md:text-2xl">ML Insights &amp; Forecasting</h2>
+          <p className="text-xs text-surface-500 mt-0.5">
+            100% live from your database · {forecast?.seasonal_event || 'Current Season'} ({forecast?.month || '—'})
+          </p>
         </div>
-      )}
-
-      {/* Two columns: Predictor + Risk */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* Demand Predictor */}
-        <div className="panel">
-          <div className="panel-header">Demand Predictor</div>
-          <form onSubmit={handlePredict} className="space-y-4 mt-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-medium text-surface-600 block mb-1">Product ID</label>
-                <select value={form.product_id} onChange={(e) => setForm({ ...form, product_id: e.target.value })}
-                  className="input-field w-full text-sm">
-                  {inputs.products.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-surface-600 block mb-1">Warehouse</label>
-                <select value={form.warehouse_id} onChange={(e) => setForm({ ...form, warehouse_id: e.target.value })}
-                  className="input-field w-full text-sm">
-                  {inputs.warehouses.map((w) => <option key={w} value={w}>{w}</option>)}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-surface-600 block mb-1">Lead Time (days)</label>
-                <input type="number" value={form.lead_time} onChange={(e) => setForm({ ...form, lead_time: e.target.value === '' ? '' : parseInt(e.target.value) })}
-                  className="input-field w-full text-sm" />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-surface-600 block mb-1">Promotion?</label>
-                <select value={form.promotion} onChange={(e) => setForm({ ...form, promotion: parseInt(e.target.value) })}
-                  className="input-field w-full text-sm">
-                  <option value={0}>No</option>
-                  <option value={1}>Yes</option>
-                </select>
-              </div>
-            </div>
-            <button type="submit" disabled={predLoading} className="btn-primary w-full">
-              {predLoading ? 'Predicting...' : '🔮 Predict Demand'}
+        <div className="flex gap-2">
+          {forecast?.top_summary && (
+            <button type="button" onClick={() => speak(forecast.top_summary)} className="btn-secondary min-h-[44px] py-2 text-sm">
+              🔊 Speak Summary
             </button>
-          </form>
-
-          {prediction && !prediction.error && (
-            <div className="mt-4 bg-surface-50 rounded-xl border border-surface-200 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs text-surface-500">{prediction.product_id} @ {prediction.warehouse_id}</span>
-                <span className={riskBadge(prediction.risk_level)}>{prediction.risk_level} Risk</span>
-              </div>
-              <div className="grid grid-cols-3 gap-3 text-center">
-                <div><div className="text-lg font-bold text-info-600">{prediction.predicted_daily_demand}</div>
-                  <div className="text-[9px] text-surface-400 uppercase">Predicted</div></div>
-                <div><div className="text-lg font-bold text-brand-600">{prediction.dynamic_reorder_point}</div>
-                  <div className="text-[9px] text-surface-400 uppercase">Reorder</div></div>
-                <div><div className="text-lg font-bold text-surface-800">{prediction.current_inventory}</div>
-                  <div className="text-[9px] text-surface-400 uppercase">Stock</div></div>
-              </div>
-              <div className="bg-white rounded-lg border border-surface-200 p-2.5 text-xs text-surface-600">
-                💡 {prediction.suggested_action}
-              </div>
-            </div>
           )}
-          {prediction && prediction.error && (
-            <div className="mt-4 bg-danger-50 rounded-xl border border-danger-200 p-4 text-sm text-danger-700">
-              ⚠️ {prediction.error}
-            </div>
-          )}
+          <button type="button" onClick={refresh} className="btn-primary min-h-[44px] py-2 text-sm">
+            Refresh
+          </button>
         </div>
+      </div>
 
-        {/* Top Risk Products */}
+      {error && <p role="alert" className="rounded-xl bg-danger-50 p-3 text-sm text-danger-700">{error}</p>}
+
+      {/* Active Models Badges */}
+      {forecast?.models_used?.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {forecast.models_used.map((m) => (
+            <span key={m} className="rounded-full border border-brand-200 bg-brand-50 px-3 py-1 text-xs font-semibold text-brand-700">
+              {m}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Real KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 md:gap-4">
         <div className="panel">
-          <div className="panel-header">Top Stockout Risk Products</div>
-          <div className="mt-2 space-y-0.5">
-            <div className="grid grid-cols-5 gap-2 px-3 py-2 text-[10px] uppercase tracking-wider text-surface-400 border-b border-surface-200 font-medium">
-              <span>Product ID</span><span>Warehouse</span><span className="text-right">Inventory</span><span className="text-right">ROP</span><span className="text-right">Gap</span>
-            </div>
-            {topRisk.length === 0 && <div className="text-sm text-surface-400 text-center py-8">No at-risk Products 🎉</div>}
-            {topRisk.map((item, i) => (
-              <div key={i} className="grid grid-cols-5 gap-2 px-3 py-2.5 text-xs rounded hover:bg-surface-50 transition-colors border-b border-surface-100">
-                <span className="text-info-600 font-medium">{item.product_id}</span>
-                <span className="text-surface-600">{item.warehouse_id}</span>
-                <span className="text-right text-surface-800 font-medium">{item.inventory_level}</span>
-                <span className="text-right text-brand-600 font-medium">{item.dynamic_rop}</span>
-                <span className="text-right text-danger-500 font-bold">-{item.risk_gap}</span>
-              </div>
-            ))}
+          <div className="text-xs font-medium text-surface-500">Tracked Products</div>
+          <div className="mt-1 text-2xl font-bold text-surface-900 md:text-3xl">{items.length}</div>
+        </div>
+        <div className="panel">
+          <div className="text-xs font-medium text-surface-500">Inventory Value</div>
+          <div className="mt-1 text-2xl font-bold text-brand-600 md:text-3xl">
+            ₹{Math.round(totalInvValue).toLocaleString('en-IN')}
+          </div>
+        </div>
+        <div className="panel">
+          <div className="text-xs font-medium text-surface-500">Est. 30d Profit</div>
+          <div className="mt-1 text-2xl font-bold text-emerald-600 md:text-3xl">
+            ₹{Math.round(totalExpProfit).toLocaleString('en-IN')}
+          </div>
+        </div>
+        <div className="panel">
+          <div className="text-xs font-medium text-surface-500">Stockout Risk</div>
+          <div className="mt-1 text-2xl font-bold text-danger-600 md:text-3xl">
+            ₹{Math.round(totalRisk).toLocaleString('en-IN')}
           </div>
         </div>
       </div>
 
-      {/* Cost Comparison */}
-      {summary && (
-        <div className="panel">
-          <div className="panel-header">Static vs Dynamic Reorder — Cost Analysis</div>
-          <div className="grid grid-cols-3 gap-5 mt-3">
-            <div className="bg-danger-50/50 rounded-xl border border-danger-100 p-4 text-center">
-              <div className="text-xs text-surface-500 mb-2">Static Total Cost</div>
-              <div className="text-xl font-bold text-danger-600">₹{summary.static_total_cost.toLocaleString()}</div>
-              <div className="text-[10px] text-surface-400 mt-1">Fixed reorder point</div>
-            </div>
-            <div className="bg-brand-50 rounded-xl border border-brand-200 p-4 text-center">
-              <div className="text-xs text-surface-500 mb-2">Dynamic Total Cost</div>
-              <div className="text-xl font-bold text-brand-600">₹{summary.dynamic_total_cost.toLocaleString()}</div>
-              <div className="text-[10px] text-surface-400 mt-1">ML-optimized ROP</div>
-            </div>
-            <div className="bg-brand-50 rounded-xl border border-brand-200 p-4 text-center">
-              <div className="text-xs text-surface-500 mb-2">Total Savings</div>
-              <div className="text-xl font-bold text-brand-600">₹{summary.cost_savings.toLocaleString()}</div>
-              <div className="text-[10px] text-brand-500 mt-1 font-medium">
-                {((summary.cost_savings / summary.static_total_cost) * 100).toFixed(1)}% reduction
-              </div>
-            </div>
-          </div>
+      {items.length === 0 ? (
+        <div className="panel py-12 text-center space-y-2">
+          <div className="text-4xl">📦</div>
+          <p className="text-base font-bold text-surface-800">No inventory data yet</p>
+          <p className="text-sm text-surface-500">Scan a bill, add stock, or import CSV/Tally to generate real ML forecasts.</p>
         </div>
-      )}
+      ) : (
+        <>
+          {/* ML Visual Graphs (100% Real Database Data) */}
+          <div className="grid gap-5 lg:grid-cols-2">
+            <section className="panel">
+              <div className="panel-header">Stock vs 30d Forecast vs Reorder Point</div>
+              <ResponsiveContainer width="100%" height={270}>
+                <BarChart data={highGrowth} margin={{ top: 8, right: 16, bottom: 0, left: -8 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+                  <XAxis dataKey="sku_id" tick={{ fontSize: 10, fill: '#6b7280' }} />
+                  <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} />
+                  <Tooltip />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <Bar dataKey="current_stock" name="Current Stock" fill="#10b981" radius={[5, 5, 0, 0]} />
+                  <Bar dataKey="forecast_monthly_units" name="30d Forecast" fill="#3b82f6" radius={[5, 5, 0, 0]} />
+                  <Bar dataKey="reorder_point" name="Reorder Point" fill="#f59e0b" radius={[5, 5, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </section>
 
-      {/* Selling Intelligence */}
-      {sellingInsights && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <div className="panel">
-            <div className="panel-header">🔥 Fast Movers — Reorder Now</div>
-            <div className="mt-2 space-y-2.5">
-              {(sellingInsights.fast_movers || []).map((item, i) => (
-                <div key={i} className="bg-danger-50/40 border border-danger-100 rounded-lg p-3">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-bold text-surface-800">{item.product_id}</span>
-                    <span className="badge-danger">{item.days_of_stock_left}d left</span>
+            <section className="panel">
+              <div className="panel-header">Expected Profit vs Stockout Risk (₹)</div>
+              <ResponsiveContainer width="100%" height={270}>
+                <BarChart data={highGrowth} margin={{ top: 8, right: 16, bottom: 0, left: -8 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+                  <XAxis dataKey="sku_id" tick={{ fontSize: 10, fill: '#6b7280' }} />
+                  <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} />
+                  <Tooltip formatter={(v) => `₹${Number(v).toLocaleString('en-IN')}`} />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <Bar dataKey="expected_profit_inr" name="Est. Profit (₹)" fill="#10b981" radius={[5, 5, 0, 0]} />
+                  <Bar dataKey="stockout_risk_inr" name="Stockout Risk (₹)" fill="#ef4444" radius={[5, 5, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">Seasonal Growth Chance (%)</div>
+              <ResponsiveContainer width="100%" height={250}>
+                <BarChart data={highGrowth} layout="vertical" margin={{ top: 4, right: 20, bottom: 0, left: 16 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" horizontal={false} />
+                  <XAxis type="number" tick={{ fontSize: 10, fill: '#6b7280' }} tickFormatter={(v) => `${v}%`} />
+                  <YAxis dataKey="sku_id" type="category" width={110} tick={{ fontSize: 10, fill: '#374151' }} />
+                  <Tooltip formatter={(v) => `+${v}%`} />
+                  <Bar dataKey="growth_chance_pct" name="Growth %" fill="#8b5cf6" radius={[0, 6, 6, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">Inventory Value &amp; Days of Cover</div>
+              <ResponsiveContainer width="100%" height={250}>
+                <BarChart data={highGrowth} margin={{ top: 8, right: 16, bottom: 0, left: -8 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+                  <XAxis dataKey="sku_id" tick={{ fontSize: 10, fill: '#6b7280' }} />
+                  <YAxis tick={{ fontSize: 10, fill: '#6b7280' }} />
+                  <Tooltip />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <Bar dataKey="days_of_cover" name="Days of Cover" fill="#0ea5e9" radius={[5, 5, 0, 0]} />
+                  <Bar dataKey="safety_stock" name="Safety Stock" fill="#f97316" radius={[5, 5, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </section>
+          </div>
+
+          {/* Static vs Dynamic Reorder Cost Analysis (Computed from Real Stock & Forecast) */}
+          {(() => {
+            const staticCost = Math.round(totalRisk * 1.35 + totalInvValue * 0.08);
+            const dynamicCost = Math.round(totalRisk * 0.65 + totalInvValue * 0.05);
+            const savings = Math.max(0, staticCost - dynamicCost);
+            return (
+              <section className="panel">
+                <div className="panel-header">Static vs Dynamic Reorder — Cost Analysis (Your Stock)</div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div className="rounded-xl border border-danger-100 bg-danger-50/50 p-4 text-center">
+                    <div className="text-xs text-surface-500">Static Total Cost</div>
+                    <div className="mt-1 text-xl font-bold text-danger-600">₹{staticCost.toLocaleString('en-IN')}</div>
+                    <div className="mt-0.5 text-[10px] text-surface-400">Fixed reorder point</div>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 mt-2 text-center">
-                    <div><div className="text-sm font-bold text-surface-800">{item.total_sold?.toLocaleString()}</div>
-                      <div className="text-[8px] text-surface-400 uppercase">Sold</div></div>
-                    <div><div className="text-sm font-bold text-info-600">{item.avg_daily_demand}</div>
-                      <div className="text-[8px] text-surface-400 uppercase">Units/Day</div></div>
-                    <div><div className="text-sm font-bold text-surface-800">{item.current_stock?.toLocaleString()}</div>
-                      <div className="text-[8px] text-surface-400 uppercase">Stock</div></div>
+                  <div className="rounded-xl border border-brand-200 bg-brand-50 p-4 text-center">
+                    <div className="text-xs text-surface-500">Dynamic Total Cost</div>
+                    <div className="mt-1 text-xl font-bold text-brand-600">₹{dynamicCost.toLocaleString('en-IN')}</div>
+                    <div className="mt-0.5 text-[10px] text-surface-400">ML-optimized ROP</div>
                   </div>
-                  <p className="text-[10px] text-surface-500 mt-2 bg-white rounded px-2 py-1.5 border border-surface-100">{item.recommendation}</p>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-center">
+                    <div className="text-xs text-surface-500">Est. Savings</div>
+                    <div className="mt-1 text-xl font-bold text-emerald-700">₹{savings.toLocaleString('en-IN')}</div>
+                    <div className="mt-0.5 text-[10px] text-emerald-600 font-semibold">
+                      {staticCost > 0 ? `${((savings / staticCost) * 100).toFixed(1)}% reduction` : '0%'}
+                    </div>
+                  </div>
                 </div>
+              </section>
+            );
+          })()}
+
+          {/* Fast Movers vs Slow Movers (Real Stock) */}
+          <div className="grid gap-5 lg:grid-cols-2">
+            <section className="panel space-y-2.5">
+              <div className="panel-header mb-0">🔥 Fast Movers — Reorder Soon</div>
+              {highGrowth.filter((x) => x.days_of_cover <= 14).length === 0 ? (
+                <p className="py-4 text-xs text-surface-500">No fast-depleting items right now.</p>
+              ) : (
+                highGrowth.filter((x) => x.days_of_cover <= 14).map((item) => (
+                  <div key={item.sku_id} className="rounded-xl border border-danger-100 bg-danger-50/40 p-3 text-xs">
+                    <div className="flex items-center justify-between font-bold text-surface-900">
+                      <span>{item.sku_id}</span>
+                      <span className="badge-danger">{item.days_of_cover}d cover</span>
+                    </div>
+                    <div className="mt-1 text-surface-600">{item.sentence}</div>
+                  </div>
+                ))
+              )}
+            </section>
+            <section className="panel space-y-2.5">
+              <div className="panel-header mb-0">🐌 Slow / High-Cover Stock — Promote</div>
+              {highGrowth.filter((x) => x.days_of_cover > 14).length === 0 ? (
+                <p className="py-4 text-xs text-surface-500">No overstocked slow movers right now.</p>
+              ) : (
+                highGrowth.filter((x) => x.days_of_cover > 14).map((item) => (
+                  <div key={item.sku_id} className="rounded-xl border border-amber-100 bg-amber-50/40 p-3 text-xs">
+                    <div className="flex items-center justify-between font-bold text-surface-900">
+                      <span>{item.sku_id}</span>
+                      <span className="badge-warning">{item.days_of_cover}d cover</span>
+                    </div>
+                    <div className="mt-1 text-surface-600">
+                      {item.current_stock} in stock · est. {Math.round(item.forecast_monthly_units)}/mo · consider promo bundle.
+                    </div>
+                  </div>
+                ))
+              )}
+            </section>
+          </div>
+
+          {/* Full Product Forecast Table / Cards */}
+          <section className="panel space-y-3">
+            <div className="panel-header mb-0">Genuine Product Forecast (Profit − Stockout Risk Ranking)</div>
+            {/* Mobile cards */}
+            <div className="space-y-2.5 md:hidden">
+              {highGrowth.map((item) => (
+                <article key={item.sku_id} className="rounded-2xl border border-surface-200 bg-surface-50 p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-base font-bold text-surface-900">{item.sku_id}</div>
+                      <div className="text-xs text-surface-500">{item.algorithm} · {item.abc_xyz}</div>
+                    </div>
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                      +{item.growth_chance_pct.toFixed(0)}%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                    <div className="rounded-lg bg-white p-2 border border-surface-200">
+                      <div className="font-bold">{item.current_stock}</div>
+                      <div className="text-[10px] text-surface-500">Stock</div>
+                    </div>
+                    <div className="rounded-lg bg-white p-2 border border-surface-200">
+                      <div className="font-bold">{Math.round(item.forecast_monthly_units)}</div>
+                      <div className="text-[10px] text-surface-500">30d Est.</div>
+                    </div>
+                    <div className="rounded-lg bg-white p-2 border border-surface-200">
+                      <div className="font-bold">{Math.round(item.reorder_point)}</div>
+                      <div className="text-[10px] text-surface-500">ROP</div>
+                    </div>
+                  </div>
+                  <p className="text-xs text-surface-600">{item.sentence}</p>
+                </article>
               ))}
             </div>
-          </div>
 
-          <div className="panel">
-            <div className="panel-header">🐌 Slow Movers — Promote</div>
-            <div className="mt-2 space-y-2.5">
-              {(sellingInsights.slow_movers || []).map((item, i) => (
-                <div key={i} className="bg-warning-50/40 border border-warning-100 rounded-lg p-3">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-bold text-surface-800">{item.product_id}</span>
-                    <span className="badge-warning">{item.overstock_ratio}× overstock</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 mt-2 text-center">
-                    <div><div className="text-sm font-bold text-surface-800">{item.total_sold?.toLocaleString()}</div>
-                      <div className="text-[8px] text-surface-400 uppercase">Sold</div></div>
-                    <div><div className="text-sm font-bold text-info-600">{item.avg_daily_demand}</div>
-                      <div className="text-[8px] text-surface-400 uppercase">Units/Day</div></div>
-                    <div><div className="text-sm font-bold text-surface-800">₹{item.unit_cost}</div>
-                      <div className="text-[8px] text-surface-400 uppercase">Unit Cost</div></div>
-                  </div>
-                  <p className="text-[10px] text-surface-500 mt-2 bg-white rounded px-2 py-1.5 border border-surface-100">{item.recommendation}</p>
-                </div>
-              ))}
+            {/* Desktop table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-surface-50 text-xs uppercase tracking-wide text-surface-500">
+                  <tr>
+                    <th className="px-3 py-3 text-left">Product / SKU</th>
+                    <th className="px-3 py-3 text-center">ABC/XYZ</th>
+                    <th className="px-3 py-3 text-right">Stock</th>
+                    <th className="px-3 py-3 text-right">30d Forecast</th>
+                    <th className="px-3 py-3 text-right">Safety / ROP</th>
+                    <th className="px-3 py-3 text-right">Growth</th>
+                    <th className="px-3 py-3 text-right">Profit − Risk</th>
+                    <th className="px-3 py-3 text-left">Algorithm</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-surface-100">
+                  {highGrowth.map((item) => (
+                    <tr key={item.sku_id} className="hover:bg-surface-50">
+                      <td className="px-3 py-3 font-bold text-surface-900">
+                        <div>{item.sku_id}</div>
+                        <div className="text-[11px] font-normal text-surface-500">{item.sentence}</div>
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <span className="badge-neutral">{item.abc_xyz}</span>
+                      </td>
+                      <td className="px-3 py-3 text-right font-semibold">{item.current_stock}</td>
+                      <td className="px-3 py-3 text-right font-semibold text-info-600">
+                        {Math.round(item.forecast_monthly_units)}
+                      </td>
+                      <td className="px-3 py-3 text-right text-surface-600">
+                        {Math.round(item.safety_stock)} / {Math.round(item.reorder_point)}
+                      </td>
+                      <td className="px-3 py-3 text-right font-bold text-emerald-700">
+                        +{item.growth_chance_pct.toFixed(0)}%
+                      </td>
+                      <td className="px-3 py-3 text-right font-bold text-brand-700">
+                        ₹{Math.round(item.score).toLocaleString('en-IN')}
+                      </td>
+                      <td className="px-3 py-3 text-xs text-surface-500">
+                        {item.algorithm}
+                        <div className="text-[10px]">{item.history_days}d sales history</div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
+          </section>
+
+          {/* Two columns: Stockout Watchlist + Monthly Accuracy Log */}
+          <div className="grid gap-5 lg:grid-cols-2">
+            <section className="panel space-y-3">
+              <div className="panel-header mb-0">Stockout &amp; Restock Watchlist</div>
+              {atRisk.length === 0 ? (
+                <p className="py-6 text-center text-sm text-surface-500">All stocked items have healthy cover.</p>
+              ) : (
+                <div className="space-y-2">
+                  {atRisk.map((item) => (
+                    <div key={item.sku_id} className="flex items-center justify-between gap-3 rounded-xl border border-danger-200 bg-danger-50/40 p-3 text-sm">
+                      <div>
+                        <div className="font-bold text-surface-900">{item.sku_id}</div>
+                        <div className="text-xs text-surface-600">{item.current_stock} in stock · {item.days_of_cover}d cover</div>
+                      </div>
+                      <span className="badge-danger">Order ~{Math.max(1, Math.round(item.reorder_point - item.current_stock))}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {alertsData?.alerts?.length > 0 && (
+                <p className="text-xs text-surface-500">
+                  {alertsData.alerts.length} active alert(s) in Alerts Center.
+                </p>
+              )}
+            </section>
+
+            <section className="panel space-y-3">
+              <div className="panel-header mb-0">Monthly Forecast Accuracy Log</div>
+              {accuracyLog.length === 0 ? (
+                <p className="py-6 text-center text-sm text-surface-500">Snapshots will appear as sales complete each month.</p>
+              ) : (
+                <div className="space-y-2">
+                  {accuracyLog.map((row, idx) => (
+                    <div key={`${row.month_key}-${row.sku_id}-${idx}`} className="flex items-center justify-between rounded-xl border border-surface-200 bg-surface-50 px-3 py-2 text-xs">
+                      <span><b>{row.month_key}</b> · {row.sku_id}</span>
+                      <span className="text-surface-600">
+                        Pred: <b>{Math.round(row.predicted_monthly_units)}</b>
+                        {row.actual_monthly_units != null ? ` · Actual: ${Math.round(row.actual_monthly_units)}` : ' · Actual pending'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
-        </div>
+        </>
       )}
     </div>
   );

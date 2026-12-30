@@ -168,32 +168,55 @@ function classifyDirection(value) {
   return '';
 }
 
-function parseDate(value) {
-  const text = String(value || '').trim();
-  if (!text) return '';
-  let year;
-  let month;
-  let day;
-  let match = text.match(/^(\d{4})(\d{2})(\d{2})$/);
-  if (match) [, year, month, day] = match;
-  if (!match) {
-    match = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-    if (match) [, year, month, day] = match;
-  }
-  if (!match) {
-    match = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
-    if (match) {
-      day = match[1];
-      month = match[2];
-      year = match[3].length === 2 ? `20${match[3]}` : match[3];
-    }
-  }
+function addRelativePeriod(baseIso, periodText) {
+  if (!baseIso || !periodText) return '';
+  const match = String(periodText).trim().match(
+    /^(\d+(?:\.\d+)?)\s*(day|days|d|week|weeks|wk|wks|month|months|mon|mo|year|years|yr|yrs)$/i,
+  );
   if (!match) return '';
-  const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
-  if (date.getUTCFullYear() !== Number(year)
-    || date.getUTCMonth() !== Number(month) - 1
-    || date.getUTCDate() !== Number(day)) return '';
-  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const base = new Date(`${baseIso}T00:00:00Z`);
+  if (Number.isNaN(base.getTime())) return '';
+  const amount = Math.round(Number(match[1]));
+  const unit = match[2].toLowerCase();
+  if (unit.startsWith('d')) base.setUTCDate(base.getUTCDate() + amount);
+  else if (unit.startsWith('w')) base.setUTCDate(base.getUTCDate() + amount * 7);
+  else if (unit.startsWith('m')) base.setUTCMonth(base.getUTCMonth() + amount);
+  else if (unit.startsWith('y')) base.setUTCFullYear(base.getUTCFullYear() + amount);
+  return base.toISOString().slice(0, 10);
+}
+
+function parseDate(value, mfdDate = '', expiryPeriod = '') {
+  const text = String(value || '').trim();
+  if (text) {
+    let year;
+    let month;
+    let day;
+    let match = text.match(/^(\d{4})(\d{2})(\d{2})$/);
+    if (match) [, year, month, day] = match;
+    if (!match) {
+      match = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+      if (match) [, year, month, day] = match;
+    }
+    if (!match) {
+      match = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+      if (match) {
+        day = match[1];
+        month = match[2];
+        year = match[3].length === 2 ? `20${match[3]}` : match[3];
+      }
+    }
+    if (match) {
+      const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+      if (date.getUTCFullYear() === Number(year)
+        && date.getUTCMonth() === Number(month) - 1
+        && date.getUTCDate() === Number(day)) {
+        return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      }
+    }
+    const relFromValue = addRelativePeriod(mfdDate, text);
+    if (relFromValue) return relFromValue;
+  }
+  return addRelativePeriod(mfdDate, expiryPeriod);
 }
 
 export function parseTallyXml(text) {
@@ -234,30 +257,39 @@ export function parseTallyXml(text) {
       const explicitBatchRows = batchEntries.map((batchEntry) => {
         const batchQuantity = parseNumeric(xmlText(batchEntry, ['ACTUALQTY', 'BILLEDQTY', 'QTY']));
         if (batchQuantity == null || batchQuantity === 0) return null;
+        const mfd = parseDate(xmlText(batchEntry, ['MFDON', 'MANUFACTUREDATE', 'MFGDATE']))
+          || parseDate(xmlText(entry, ['MFDON', 'MANUFACTUREDATE', 'MFGDATE']))
+          || voucherDate;
+        const expiryPeriod = xmlText(batchEntry, ['EXPIRYPERIOD', 'SHELFLIFE'])
+          || xmlText(entry, ['EXPIRYPERIOD', 'SHELFLIFE']);
         return {
           Item: itemName,
           Quantity: Math.abs(batchQuantity),
           'Voucher Type': entryDirection,
           Rate: rate,
           Date: voucherDate,
-          Expiry: parseDate(xmlText(batchEntry, ['EXPIRYDATE', 'EXPIRY', 'USEBY'])),
+          Expiry: parseDate(xmlText(batchEntry, ['EXPIRYDATE', 'EXPIRY', 'USEBY']), mfd, expiryPeriod),
           Party: party,
           Godown: xmlText(batchEntry, ['GODOWNNAME', 'GODOWN']),
           Batch: xmlText(batchEntry, ['BATCHNAME', 'BATCH', 'BATCHNO']),
         };
       }).filter(Boolean);
       if (explicitBatchRows.length) rows.push(...explicitBatchRows);
-      else rows.push({
-        Item: itemName,
-        Quantity: Math.abs(parentQuantity),
-        'Voucher Type': entryDirection,
-        Rate: rate,
-        Date: voucherDate,
-        Expiry: parseDate(xmlText(entry, ['EXPIRYDATE', 'EXPIRY', 'USEBY'])),
-        Party: party,
-        Godown: xmlText(entry, ['GODOWNNAME', 'GODOWN']),
-        Batch: xmlText(entry, ['BATCHNAME', 'BATCH', 'BATCHNO']),
-      });
+      else {
+        const mfd = parseDate(xmlText(entry, ['MFDON', 'MANUFACTUREDATE', 'MFGDATE'])) || voucherDate;
+        const expiryPeriod = xmlText(entry, ['EXPIRYPERIOD', 'SHELFLIFE']);
+        rows.push({
+          Item: itemName,
+          Quantity: Math.abs(parentQuantity),
+          'Voucher Type': entryDirection,
+          Rate: rate,
+          Date: voucherDate,
+          Expiry: parseDate(xmlText(entry, ['EXPIRYDATE', 'EXPIRY', 'USEBY']), mfd, expiryPeriod),
+          Party: party,
+          Godown: xmlText(entry, ['GODOWNNAME', 'GODOWN']),
+          Batch: xmlText(entry, ['BATCHNAME', 'BATCH', 'BATCHNO']),
+        });
+      }
     }
   }
 

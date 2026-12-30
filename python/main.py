@@ -25,6 +25,10 @@ import business_reporting  # type: ignore
 import document_intake  # type: ignore
 import expiry_engine  # type: ignore
 import market_intelligence  # type: ignore
+import wms_dispatch  # type: ignore
+import alerts_engine  # type: ignore
+import growth_forecaster  # type: ignore
+import assistant_engine  # type: ignore
 from ml import forecast_service, forecast_store  # type: ignore
 
 app = FastAPI(title="Sanchay Inventory API", version="2.0")
@@ -192,6 +196,8 @@ async def startup():
     print(f"Loaded {len(_data_cache)} records from CSV")
     event_pipeline.initialize_pipeline()
     market_intelligence.initialize_market_data(event_ledger.DATABASE_PATH)
+    wms_dispatch.initialize_wms(event_ledger.DATABASE_PATH)
+    alerts_engine.initialize_alerts(event_ledger.DATABASE_PATH)
     forecast_store.initialize(event_ledger.DATABASE_PATH)
     event_pipeline.set_event_loop()
     _ml_training_task = asyncio.create_task(_train_legacy_model())
@@ -264,6 +270,7 @@ class EventIngestRequest(BaseModel):
         "COUNTERFEIT_FLAG",
         "INVENTORY_DAMAGED",
         "LOT_PICK_ALLOCATED",
+        "DISPATCH",
         "EXPIRY_QUARANTINED",
     ]
     source: Literal["CAMERA_SCAN", "BILL_OCR", "GATE_QR", "VOICE_STT", "API"]
@@ -298,13 +305,75 @@ class ExpiryScanRequest(BaseModel):
 class DispatchPlanRequest(BaseModel):
     items: list[dict] = Field(min_length=1, max_length=200)
     destination: str = Field(min_length=1, max_length=200)
+    route_name: str | None = Field(default=None, max_length=200)
     transit_days_p50: float | None = Field(default=None, ge=0, le=365)
     transit_days_p90: float | None = Field(default=None, ge=0, le=365)
     distance_km: float | None = Field(default=None, ge=0, le=50000)
     delay_probability: float | None = Field(default=None, ge=0, le=1)
     min_shelf_life_days: int = Field(default=0, ge=0, le=3650)
+    reference_date: str | None = None
+    buyer_avg_daily_take_units: float | None = Field(default=None, ge=0)
+    avg_daily_sales_units: float | None = Field(default=None, ge=0)
+    unit_cost_inr: float | None = Field(default=None, ge=0)
+    shelf_life_days_total: int | None = Field(default=None, ge=1, le=3650)
+    strict_buyer_contract: bool = False
     manager_override: bool = False
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
+
+class ShopCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    shop_type: Literal["SHOP", "GODOWN", "WAREHOUSE"] = "SHOP"
+    city: str = Field(default="", max_length=100)
+    zone_id: str = Field(default="", max_length=60)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+class CustomAlertRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=180)
+    detail: str = Field(default="", max_length=500)
+    alert_type: str = Field(default="custom", max_length=40)
+    severity: Literal["critical", "warning", "low"] = "warning"
+    source: Literal["TEXT", "VOICE"] = "TEXT"
+
+class OrderStatusUpdateRequest(BaseModel):
+    status: Literal["DISPATCHED", "PARTIAL_DISPATCH", "OUT_FOR_DELIVERY", "DELIVERED"]
+
+class AssistantAskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    language: str = Field(default="auto", max_length=20)
+    history: list[dict] = Field(default_factory=list, max_length=12)
+
+class PitchWarehouseRequest(BaseModel):
+    current_lat: float | None = Field(default=None, ge=-90, le=90)
+    current_lng: float | None = Field(default=None, ge=-180, le=180)
+
+class ShopUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    shop_type: Optional[Literal["SHOP", "GODOWN", "WAREHOUSE"]] = None
+    city: Optional[str] = Field(default=None, max_length=100)
+    zone_id: Optional[str] = Field(default=None, max_length=60)
+
+class WmsTruckCreateRequest(BaseModel):
+    vehicle_number: str = Field(min_length=3, max_length=40)
+    driver_name: str = Field(min_length=2, max_length=100)
+    driver_phone: str = Field(default="", max_length=30)
+    capacity_tons: float = Field(gt=0, le=100)
+    volume_cbm: float = Field(default=32.0, gt=0, le=200)
+    avg_speed_kmph: float = Field(default=48.0, gt=10, le=120)
+
+class WmsTruckStatusRequest(BaseModel):
+    status: Literal["Available", "On-Trip", "Maintenance"]
+
+class WmsBillOutRequest(BaseModel):
+    customer_name: str = Field(min_length=1, max_length=160)
+    delivery_address: str = Field(min_length=1, max_length=300)
+    delivery_lat: float | None = Field(default=None, ge=-90, le=90)
+    delivery_lng: float | None = Field(default=None, ge=-180, le=180)
+    strategy: Literal["balanced", "fefo_first", "proximity_first"] = "balanced"
+    reference_date: str | None = None
+    items: list[dict] = Field(min_length=1, max_length=100)
+    commit: bool = False
+    idempotency_key: str | None = None
 
 class UnitPresetsRequest(BaseModel):
     base_unit: str = Field(min_length=1, max_length=30)
@@ -631,12 +700,6 @@ def _ensure_business_projection(request: Request) -> dict | None:
         return None
     if auth_store.get_profile(business_id) is None:
         raise HTTPException(status_code=409, detail="Complete business setup before recording inventory.")
-    if not event_pipeline.has_business_inventory(business_id):
-        event_pipeline.seed_business_inventory(
-            business_id,
-            user["user_id"],
-            _business_opening_balances(),
-        )
     return event_pipeline.get_business_state(business_id)
 
 
@@ -872,7 +935,6 @@ def update_inventory_csv(action: ManualScanAction, request: Request):
                 "quantity": action.quantity,
                 "captured_at": datetime.now(timezone.utc).isoformat(),
             },
-            opening_balances=_business_opening_balances(),
         )
     except event_pipeline.LedgerLockedError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -1605,6 +1667,281 @@ def get_mandi_details(mandi_id: str, request: Request, commodity: str):
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+@app.get("/api/shops")
+def list_business_shops(request: Request):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    return {"shops": auth_store.list_shops(business_id)}
+
+
+@app.post("/api/shops")
+def create_business_shop(body: ShopCreateRequest, request: Request):
+    user = request.state.user
+    business_id = user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    if user["role"] not in {"OWNER", "ANALYST"}:
+        raise HTTPException(status_code=403, detail="Only owners and analysts can add shops or godowns.")
+    try:
+        shop = auth_store.create_shop(
+            business_id,
+            name=body.name,
+            shop_type=body.shop_type,
+            city=body.city,
+            zone_id=body.zone_id,
+            latitude=body.latitude,
+            longitude=body.longitude,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"shop": shop}
+
+
+@app.put("/api/shops/{shop_id}")
+def update_business_shop(shop_id: str, body: ShopUpdateRequest, request: Request):
+    user = request.state.user
+    business_id = user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    if user["role"] not in {"OWNER", "ANALYST"}:
+        raise HTTPException(status_code=403, detail="Only owners and analysts can update shops or godowns.")
+    try:
+        shop = auth_store.update_shop(
+            business_id,
+            shop_id,
+            name=body.name,
+            shop_type=body.shop_type,
+            city=body.city,
+            zone_id=body.zone_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"shop": shop}
+
+
+@app.delete("/api/shops/{shop_id}")
+def delete_business_shop(shop_id: str, request: Request):
+    user = request.state.user
+    business_id = user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    if user["role"] not in {"OWNER", "ANALYST"}:
+        raise HTTPException(status_code=403, detail="Only owners and analysts can delete shops or godowns.")
+    try:
+        return auth_store.delete_shop(business_id, shop_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/wms/godowns")
+def get_wms_godowns(request: Request):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    return {"godowns": wms_dispatch.list_godowns(business_id)}
+
+
+@app.get("/api/wms/trucks")
+def get_wms_trucks(request: Request):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    return {"trucks": wms_dispatch.list_trucks(business_id)}
+
+
+@app.post("/api/wms/trucks")
+def create_wms_truck(body: WmsTruckCreateRequest, request: Request):
+    user = request.state.user
+    business_id = user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    if user["role"] not in {"OWNER", "ANALYST"}:
+        raise HTTPException(status_code=403, detail="Only owners and analysts can add trucks.")
+    return {"truck": wms_dispatch.add_truck(business_id, **body.dict())}
+
+
+@app.patch("/api/wms/trucks/{truck_id}/status")
+def patch_wms_truck_status(truck_id: str, body: WmsTruckStatusRequest, request: Request):
+    user = request.state.user
+    business_id = user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    if user["role"] not in {"OWNER", "ANALYST"}:
+        raise HTTPException(status_code=403, detail="Only owners and analysts can update truck status.")
+    try:
+        return {"truck": wms_dispatch.update_truck_status(business_id, truck_id, body.status)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.get("/api/wms/orders")
+def get_wms_orders(request: Request, limit: int = 20):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    return {"orders": wms_dispatch.list_dispatch_orders(business_id, limit=min(100, max(1, limit)))}
+
+
+@app.patch("/api/wms/orders/{order_id}/status")
+def patch_wms_order_status(order_id: str, body: OrderStatusUpdateRequest, request: Request):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    try:
+        return wms_dispatch.update_dispatch_order_status(business_id, order_id, body.status)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/api/wms/pitch-warehouse")
+def pitch_warehouse(body: PitchWarehouseRequest, request: Request):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    return wms_dispatch.pitch_warehouse_locations(
+        business_id,
+        current_lat=body.current_lat,
+        current_lng=body.current_lng,
+    )
+
+
+@app.get("/api/alerts/live")
+def get_live_business_alerts(request: Request):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    return alerts_engine.get_live_alerts(business_id)
+
+
+@app.post("/api/alerts/custom")
+def create_custom_business_alert(body: CustomAlertRequest, request: Request):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    try:
+        alert = alerts_engine.create_custom_alert(
+            business_id,
+            title=body.title,
+            detail=body.detail,
+            alert_type=body.alert_type,
+            severity=body.severity,
+            source=body.source,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"alert": alert}
+
+
+@app.delete("/api/alerts/custom/{alert_id}")
+def delete_custom_business_alert(alert_id: str, request: Request):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    try:
+        return alerts_engine.delete_custom_alert(business_id, alert_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/forecast/growth")
+def get_growth_forecast(request: Request, language: str = "en", horizon_days: int = 30):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    return growth_forecaster.compute_business_growth_forecast(
+        business_id,
+        horizon_days=max(7, min(90, horizon_days)),
+        language=language,
+    )
+
+
+@app.post("/api/assistant/ask")
+def ask_business_assistant(body: AssistantAskRequest, request: Request):
+    business_id = request.state.user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    try:
+        return assistant_engine.answer_question(
+            business_id,
+            body.question,
+            language=body.language,
+            history=body.history,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@app.post("/api/wms/bill-out")
+def execute_wms_bill_out(body: WmsBillOutRequest, request: Request):
+    user = request.state.user
+    business_id = user.get("business_id")
+    if not business_id:
+        raise HTTPException(status_code=409, detail="Complete business setup first.")
+    plan = wms_dispatch.plan_bill_out(
+        business_id,
+        customer_name=body.customer_name,
+        delivery_address=body.delivery_address,
+        items=body.items,
+        delivery_lat=body.delivery_lat,
+        delivery_lng=body.delivery_lng,
+        strategy=body.strategy,
+        reference_date=body.reference_date,
+    )
+    if not body.commit:
+        return {"status": "PREVIEW", **plan}
+    if not plan["allocated_batches"]:
+        return {"status": "NEEDS_REVIEW", **plan}
+    pick_items = [
+        {
+            "sku_code": b["sku_id"],
+            "batch_id": b["batch_no"],
+            "lot_id": b["lot_id"],
+            "zone_id": b["zone_id"],
+            "rack_id": b["rack_id"],
+            "bin_code": b["bin_code"],
+            "quantity": b["qty_allocated"],
+        }
+        for b in plan["allocated_batches"]
+    ]
+    try:
+        receipt = event_pipeline.ingest_event(
+            business_id=business_id,
+            actor_user_id=user["user_id"],
+            idempotency_key=body.idempotency_key or str(uuid.uuid4()),
+            event_type="DISPATCH",
+            source="API",
+            payload={
+                "buyer": body.customer_name,
+                "destination": body.delivery_address,
+                "route": ", ".join(r["godown_name"] for r in plan["routes"]),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "FEFO_compliant": plan["FEFO_compliant"],
+                "allocated_batches": plan["allocated_batches"],
+                "assigned_trucks": plan["truck_plan"]["trucks"],
+                "items": pick_items,
+            },
+        )
+    except event_pipeline.LedgerLockedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    order_meta = wms_dispatch.record_dispatch_order(
+        business_id,
+        plan,
+        event_id=receipt.get("event_id"),
+        status="DISPATCHED" if plan["shortfall_qty"] <= 1e-6 else "PARTIAL_DISPATCH",
+    )
+    return {**plan, **order_meta, "event_id": receipt.get("event_id")}
+
+
 @app.post("/api/dispatch/plan-pick")
 def plan_dispatch_pick(body: DispatchPlanRequest, request: Request):
     user = request.state.user
@@ -1619,6 +1956,7 @@ def plan_dispatch_pick(body: DispatchPlanRequest, request: Request):
         distance_km=body.distance_km,
         delay_probability=body.delay_probability,
     )
+    strict_contract = bool(body.strict_buyer_contract and not body.manager_override)
     pick_plans = []
     pick_items = []
     for requested in body.items:
@@ -1645,31 +1983,58 @@ def plan_dispatch_pick(body: DispatchPlanRequest, request: Request):
             sku_id = str(alias["sku_id"]) if alias else sku_code.upper()
             query = """
                 SELECT * FROM inventory_lots
-                WHERE business_id = ? AND sku_id = ? AND qty_remaining > 0
+                WHERE business_id = ? AND UPPER(sku_id) = UPPER(?)
                   AND quarantined_qty = 0
             """
             parameters: list[object] = [business_id, sku_id]
             if zone_id:
                 query += " AND zone_id = ?"
                 parameters.append(zone_id)
-            query += """
-                ORDER BY COALESCE(effective_expiry_at, expiry_date) IS NULL,
-                         COALESCE(effective_expiry_at, expiry_date), zone_id, rack_id, bin_code
-            """
             lot_rows = connection.execute(query, parameters).fetchall()
-        plan = expiry_engine.plan_fefo(
+            # Lookup latest unit cost from supplier rate history if not supplied
+            item_cost = requested.get("unit_cost_inr") or body.unit_cost_inr or 0.0
+            if not item_cost:
+                rate_row = connection.execute(
+                    """
+                    SELECT r.unit_cost
+                    FROM supplier_rate_history r
+                    JOIN suppliers s ON s.supplier_id = r.supplier_id
+                    WHERE s.business_id = ? AND UPPER(r.sku_id) = UPPER(?) AND r.unit_cost > 0
+                    ORDER BY r.created_at DESC LIMIT 1
+                    """,
+                    (business_id, sku_id),
+                ).fetchone()
+                if rate_row:
+                    item_cost = float(rate_row["unit_cost"])
+
+        plan = expiry_engine.allocate_dispatch_batches(
             [dict(row) for row in lot_rows],
             quantity,
-            transit,
+            reference_date=requested.get("reference_date") or body.reference_date,
+            buyer_avg_daily_take_units=(
+                requested.get("buyer_avg_daily_take_units")
+                if requested.get("buyer_avg_daily_take_units") is not None
+                else body.buyer_avg_daily_take_units
+            ),
+            avg_daily_sales_units=(
+                requested.get("avg_daily_sales_units")
+                if requested.get("avg_daily_sales_units") is not None
+                else body.avg_daily_sales_units
+            ),
+            unit_cost_inr=float(item_cost or 0.0),
+            shelf_life_days_total=(
+                requested.get("shelf_life_days_total") or body.shelf_life_days_total
+            ),
+            route_name=body.route_name,
+            buyer_name=body.destination,
+            strict_buyer_contract=strict_contract,
             min_shelf_life_days=body.min_shelf_life_days,
-            allow_manager_override=body.manager_override,
+            transit_days_p50=transit["transit_days_p50"],
         )
         pick_plans.append({"sku_id": sku_id, "requested_quantity": quantity, **plan})
-        if plan["unfilled_quantity"] > 0:
-            continue
         for lot in plan["chosen_lots"]:
             pick_items.append({
-                "sku_code": sku_id,
+                "sku_code": lot.get("sku_id") or sku_id,
                 "batch_id": lot["batch_code"],
                 "lot_id": lot["lot_id"],
                 "zone_id": lot["zone_id"],
@@ -1677,28 +2042,52 @@ def plan_dispatch_pick(body: DispatchPlanRequest, request: Request):
                 "bin_code": lot["bin_code"],
                 "quantity": lot["quantity"],
             })
-    if any(plan["unfilled_quantity"] > 0 for plan in pick_plans):
+
+    all_allocated = [b for plan in pick_plans for b in plan["allocated_batches"]]
+    all_rejected = [r for plan in pick_plans for r in plan["rejected_batches"]]
+    all_needs_review = [r for plan in pick_plans for r in plan["needs_review"]]
+    all_warnings = [w for plan in pick_plans for w in plan["warnings"]]
+    total_shortfall = round(sum(plan["shortfall_qty"] for plan in pick_plans), 4)
+    fefo_compliant = bool(pick_plans) and all(plan["FEFO_compliant"] for plan in pick_plans if plan["allocated_batches"])
+
+    if not pick_items:
         return {
             "status": "NEEDS_REVIEW",
             "destination": body.destination,
+            "route": body.route_name or body.destination,
             "transit_estimate": transit,
             "plans": pick_plans,
-            "chosen_lots": [lot for plan in pick_plans for lot in plan["chosen_lots"]],
-            "warnings": [warning for plan in pick_plans for warning in plan["warnings"]],
+            "allocated_batches": all_allocated,
+            "chosen_lots": [],
+            "shortfall_qty": total_shortfall,
+            "needs_review": all_needs_review,
+            "rejected_batches": all_rejected,
+            "FEFO_compliant": False,
+            "warnings": all_warnings,
             "risk_badge": "RED",
             "event_id": None,
             "undo_available": False,
         }
+
+    dispatch_timestamp = datetime.now(timezone.utc).isoformat()
     try:
         receipt = event_pipeline.ingest_event(
             business_id=business_id,
             actor_user_id=user["user_id"],
             idempotency_key=body.idempotency_key or str(uuid.uuid4()),
-            event_type="LOT_PICK_ALLOCATED",
+            event_type="DISPATCH",
             source="API",
             payload={
+                "buyer": body.destination,
                 "destination": body.destination,
+                "route": body.route_name or body.destination,
+                "timestamp": dispatch_timestamp,
+                "FEFO_compliant": fefo_compliant,
                 "transit_estimate": transit,
+                "allocated_batches": all_allocated,
+                "rejected_batches": all_rejected,
+                "needs_review": all_needs_review,
+                "shortfall_qty": total_shortfall,
                 "items": pick_items,
             },
         )
@@ -1706,6 +2095,7 @@ def plan_dispatch_pick(body: DispatchPlanRequest, request: Request):
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
     chosen_lots = [lot for plan in pick_plans for lot in plan["chosen_lots"]]
     risk_badge = (
         "RED" if any(plan["risk_badge"] == "RED" for plan in pick_plans)
@@ -1718,13 +2108,21 @@ def plan_dispatch_pick(body: DispatchPlanRequest, request: Request):
     ]
     return {
         **receipt,
-        "status": "PICK_ALLOCATED",
+        "status": "PICK_ALLOCATED" if total_shortfall <= 1e-9 else "PARTIAL_DISPATCH",
         "destination": body.destination,
+        "buyer": body.destination,
+        "route": body.route_name or body.destination,
+        "timestamp": dispatch_timestamp,
+        "FEFO_compliant": fefo_compliant,
         "transit_estimate": transit,
         "plans": pick_plans,
+        "allocated_batches": all_allocated,
         "chosen_lots": chosen_lots,
+        "shortfall_qty": total_shortfall,
+        "needs_review": all_needs_review,
+        "rejected_batches": all_rejected,
         "risk_badge": risk_badge,
-        "warnings": [warning for plan in pick_plans for warning in plan["warnings"]],
+        "warnings": all_warnings,
         "explanation": {
             "line": " ".join(explanation_lines),
             "reason_codes": list(dict.fromkeys(
@@ -1733,6 +2131,7 @@ def plan_dispatch_pick(body: DispatchPlanRequest, request: Request):
             "inputs": {
                 **transit,
                 "min_shelf_life_days": body.min_shelf_life_days,
+                "reference_date": pick_plans[0]["reference_date"] if pick_plans else None,
             },
         },
         "tts_message": " ".join(explanation_lines),
@@ -1773,7 +2172,6 @@ def ingest_business_event(body: EventIngestRequest, request: Request):
             source=body.source,
             payload=body.payload,
             confidence_score=body.confidence_score,
-            opening_balances=_business_opening_balances(),
         )
     except event_pipeline.LedgerLockedError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -2199,7 +2597,6 @@ def run_worker_command(command: WorkerCommand, request: Request):
                     "direction": "out" if mode in {"remove", "damage"} else "in",
                 },
             },
-            opening_balances=_business_opening_balances(),
         )
     except event_pipeline.LedgerLockedError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

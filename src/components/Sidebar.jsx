@@ -112,6 +112,7 @@ const navItems = [
   {
     to: '/logistics',
     label: 'Logistics',
+    sub: 'Fleet & Bill Out',
     icon: (
       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8}
@@ -157,7 +158,7 @@ export default function Sidebar() {
   };
 
   return (
-    <aside className="w-60 min-h-screen bg-white border-r border-surface-200 flex flex-col flex-shrink-0">
+    <aside className="hidden md:flex w-64 min-h-screen bg-white border-r border-surface-200 flex-col flex-shrink-0">
       {/* Logo */}
       <div className="px-5 py-4 border-b border-surface-200">
         <div className="flex items-center gap-3">

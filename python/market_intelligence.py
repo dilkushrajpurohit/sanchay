@@ -470,16 +470,51 @@ def _location_profile(connection: sqlite3.Connection, business_id: str) -> dict 
     }
 
 
+def _inventory_commodities(connection: sqlite3.Connection, business_id: str) -> tuple[list[str], list[str]]:
+    """Return (unique_inventory_skus, matched_mandi_commodities) from real stock + recent sales."""
+    skus: list[str] = []
+    seen_skus: set[str] = set()
+    for table, qty_col in (("inventory_balances", "available_qty"), ("inventory_lots", "qty_remaining")):
+        has_table = connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not has_table:
+            continue
+        rows = connection.execute(
+            f"SELECT DISTINCT sku_id FROM {table} WHERE business_id = ? AND {qty_col} > 0",
+            (business_id,),
+        ).fetchall()
+        for r in rows:
+            val = str(r["sku_id"] or "").strip()
+            if val and val.upper() not in seen_skus:
+                seen_skus.add(val.upper())
+                skus.append(val)
+    matched: list[str] = []
+    for sku in skus:
+        comm = normalize_commodity(sku)
+        if comm and comm not in matched:
+            matched.append(comm)
+    return skus, matched
+
+
 def _dashboard_facts(
     connection: sqlite3.Connection,
     location: tuple[float, float],
     items: list[dict],
+    allowed_commodities: list[str] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     lat, lon = location
     facts: list[dict] = []
     nearest_map: dict[str, dict] = {}
     best_opportunity: dict | None = None
-    for commodity, meta in COMMODITIES.items():
+    target_commodities = (
+        {c: COMMODITIES[c] for c in allowed_commodities if c in COMMODITIES}
+        if allowed_commodities is not None
+        else COMMODITIES
+    )
+    if not target_commodities:
+        return [], []
+    for commodity, meta in target_commodities.items():
         points = _map_points(connection, commodity, lat, lon, radius_km=20050)
         if not points:
             continue
@@ -568,29 +603,40 @@ def dashboard_feed(
             else None
         )
         sales = _sales_skus(connection, business_id)
+        inventory_skus, matched_commodities = _inventory_commodities(connection, business_id)
+        # Include recent sales SKUs if they also match a mandi commodity
         if location is None:
             return {
                 "items": [],
                 "facts": [],
                 "nearest_mandis": [],
+                "inventory_skus": inventory_skus,
+                "matched_commodities": matched_commodities,
                 "home_location": None,
                 "location_required": True,
                 "message": "Set your business location to find nearby mandi rates.",
                 "source": MARKET_SOURCE,
             }
         items = []
-        for sale in sales:
+        seen_commodities: set[str] = set()
+        candidates = list(sales)
+        # Also include inventory SKUs directly even before first sale
+        for sku in inventory_skus:
+            if not any(s["sku_id"].upper() == sku.upper() for s in candidates):
+                candidates.append({"sku_id": sku, "product_name": sku, "quantity_sold": 0.0})
+        for sale in candidates:
             commodity = normalize_commodity(
                 f"{sale['sku_id']} {sale['product_name']}"
             )
             if commodity is None:
                 continue
+            seen_commodities.add(commodity)
             points = _map_points(
                 connection,
                 commodity,
                 location[0],
                 location[1],
-                radius_km=300,
+                radius_km=20050,
             )
             if not points:
                 continue
@@ -637,12 +683,20 @@ def dashboard_feed(
             _save_signal(connection, business_id, item)
             if len(items) >= limit:
                 break
-        facts, nearest_mandis = _dashboard_facts(connection, location, items)
+        final_matched = sorted(set(matched_commodities) | seen_commodities)
+        facts, nearest_mandis = _dashboard_facts(
+            connection,
+            location,
+            items,
+            allowed_commodities=final_matched,
+        )
         connection.commit()
         return {
             "items": items,
             "facts": facts,
             "nearest_mandis": nearest_mandis,
+            "inventory_skus": inventory_skus,
+            "matched_commodities": final_matched,
             "home_location": location_profile,
             "location_required": False,
             "source": MARKET_SOURCE,

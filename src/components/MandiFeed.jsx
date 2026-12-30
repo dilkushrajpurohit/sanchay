@@ -247,6 +247,14 @@ export default function MandiFeed({ dark = false }) {
         </div>
       )}
 
+      {!error && feed && !feed.location_required && (!feed.items || feed.items.length === 0) && (
+        <div className={`rounded-xl border p-3 text-xs ${chipBg} ${muted}`}>
+          No mandi commodity matches your current inventory
+          {feed.inventory_skus?.length ? ` (${feed.inventory_skus.slice(0, 4).join(', ')})` : ''}.
+          {' '}Mandi updates appear automatically when you stock wheat, rice, mustard, pulses, onion, or tomato.
+        </div>
+      )}
+
       {feed?.items?.length > 0 && (
         <div className="flex snap-x gap-2.5 overflow-x-auto pb-1">
           {feed.items.map((item) => (

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fleetTrucks } from '../data/mockFleet';
 import {
   executeWorkerCommand,
   closeBusinessDay,
+  fetchLiveAlerts,
   fetchWorkerForecast,
   fetchWorkerSummary,
   fetchWorkerVoiceReport,
@@ -14,6 +14,9 @@ import MandiFeed from './MandiFeed';
 import ExpirySummary from './ExpirySummary';
 import DashboardScanTools from './DashboardScanTools';
 import ImportMovementChart from './ImportMovementChart';
+import ShopsCard from './ShopsCard';
+import GrowthForecastCard from './GrowthForecastCard';
+import LateTrucksModal from './LateTrucksModal';
 import { Link } from 'react-router-dom';
 
 const copy = {
@@ -261,9 +264,26 @@ export default function WorkerHome() {
   const [reportText, setReportText] = useState('');
   const [undo, setUndo] = useState(null);
   const [undoSeconds, setUndoSeconds] = useState(0);
+  const [lateTrucks, setLateTrucks] = useState([]);
+  const [lateTruckCount, setLateTruckCount] = useState(0);
+  const [truckModalOpen, setTruckModalOpen] = useState(false);
   const recognitionRef = useRef(null);
   const t = copy[language];
-  const lateTruckCount = fleetTrucks.filter((truck) => truck.status === 'delayed').length;
+
+  const refreshLateTrucks = useCallback(() => {
+    fetchLiveAlerts()
+      .then((res) => {
+        setLateTrucks(res.late_trucks || []);
+        setLateTruckCount(Number(res.late_count || 0));
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshLateTrucks();
+    window.addEventListener('sanchay:event-delta', refreshLateTrucks);
+    return () => window.removeEventListener('sanchay:event-delta', refreshLateTrucks);
+  }, [refreshLateTrucks]);
   const modelLabels = {
     seasonal_naive: 'Seasonal baseline',
     holt_trend: 'Holt trend',
@@ -342,7 +362,7 @@ export default function WorkerHome() {
       const report = await fetchWorkerVoiceReport();
       const text = buildSpokenReport(
         report,
-        fleetTrucks,
+        lateTrucks,
         language,
         session?.user?.role === 'WORKER',
       );
@@ -374,7 +394,7 @@ export default function WorkerHome() {
     try {
       const report = await fetchWorkerVoiceReport();
       const result = await closeBusinessDay();
-      const spokenReport = buildSpokenReport(report, fleetTrucks, language, false);
+      const spokenReport = buildSpokenReport(report, lateTrucks, language, false);
       const closeMessage = language === 'en'
         ? `The ledger for ${result.operation_date} is now locked.`
         : `${result.operation_date} ka ledger ab lock ho gaya hai.`;
@@ -520,14 +540,47 @@ export default function WorkerHome() {
     },
   ];
 
+  const actionTiles = [
+    { label: '+ Bill', to: '/scan', bg: 'bg-emerald-600 hover:bg-emerald-500 text-white', icon: (
+      <svg className="h-11 w-11" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-3-3v6m-5 6h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+      </svg>
+    ) },
+    { label: 'Stock', to: '/inventory', bg: 'bg-blue-600 hover:bg-blue-500 text-white', icon: (
+      <svg className="h-11 w-11" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+      </svg>
+    ) },
+    { label: 'Send', to: '/logistics', bg: 'bg-orange-500 hover:bg-orange-400 text-white', icon: (
+      <svg className="h-11 w-11" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10a1 1 0 001 1h1m8-1a1 1 0 01-1 1H9m4-1V8a1 1 0 011-1h2.586a1 1 0 01.707.293l3.414 3.414a1 1 0 01.293.707V16a1 1 0 01-1 1h-1m-6-1a1 1 0 001 1h1M5 17a2 2 0 104 0m-4 0a2 2 0 114 0m6 0a2 2 0 104 0m-4 0a2 2 0 114 0" />
+      </svg>
+    ) },
+    { label: 'Mandi', to: '/mandi-map', bg: 'bg-purple-600 hover:bg-purple-500 text-white', icon: (
+      <svg className="h-11 w-11" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M9 18l-6 3V6l6-3m0 15l6 3m-6-3V3m6 18l6-3V3l-6 3m0 15V6m0 0L9 3" />
+      </svg>
+    ) },
+    { label: 'Hisaab', to: '/analytics', bg: 'bg-teal-600 hover:bg-teal-500 text-white', icon: (
+      <svg className="h-11 w-11" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+      </svg>
+    ) },
+    { label: 'Alerts', to: '/alerts', bg: 'bg-red-600 hover:bg-red-500 text-white', icon: (
+      <svg className="h-11 w-11" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+      </svg>
+    ) },
+  ].filter((t) => session?.user?.role !== 'WORKER' || ['+ Bill', 'Mandi'].includes(t.label));
+
   return (
-    <div className="min-h-[calc(100vh-3.5rem)] bg-[#17191E] px-4 py-5 text-zinc-100 sm:px-8">
-      <div className="mx-auto max-w-6xl space-y-4 pb-8">
+    <div className="min-h-[calc(100vh-3.5rem)] w-full bg-[#17191E] px-4 py-5 text-zinc-100 md:px-8">
+      <div className="w-full space-y-5 pb-8">
         <header className="flex items-center justify-between gap-3">
-          <h1 className="text-xl font-bold text-zinc-50">Sanchay</h1>
+          <h1 className="text-2xl font-bold text-zinc-50 md:text-3xl">Sanchay</h1>
           <select
             aria-label={t.language}
-            className="min-h-9 rounded-lg border border-[#41444E] bg-[#202329] px-3 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+            className="min-h-[48px] rounded-xl border border-[#41444E] bg-[#202329] px-4 text-base text-zinc-100 focus:border-emerald-500 focus:outline-none"
             value={language}
             onChange={(event) => handleLanguageChange(event.target.value)}
           >
@@ -537,31 +590,71 @@ export default function WorkerHome() {
           </select>
         </header>
 
-        <section aria-label="Daily status" className="grid gap-3 sm:grid-cols-3">
-          {tiles.map((tile) => (
-            <article
+        {/* Big Color-Coded Visual Action Tiles */}
+        <section aria-label="Quick actions" className="grid grid-cols-2 gap-3.5 md:grid-cols-3 md:gap-5 xl:grid-cols-6">
+          {actionTiles.map((tile) => (
+            <Link
               key={tile.label}
-              className="flex items-center justify-between rounded-2xl border bg-[#202329] p-4"
-              style={{ borderColor: `${tile.color}55` }}
+              to={tile.to}
+              className={`flex min-h-[120px] flex-col items-center justify-center gap-2 rounded-2xl p-4 shadow-lg transition active:scale-95 md:min-h-[140px] ${tile.bg}`}
             >
-              <div>
-                <h2 className="text-xs font-medium text-zinc-400">{tile.label}</h2>
-                <div className="mt-1 text-2xl font-bold text-zinc-50">{tile.value}</div>
-              </div>
-              <span
-                aria-hidden="true"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-xl"
-                style={{ backgroundColor: `${tile.color}20` }}
-              >
-                {tile.icon}
-              </span>
-            </article>
+              {tile.icon}
+              <span className="text-lg font-bold tracking-tight md:text-xl">{tile.label}</span>
+            </Link>
           ))}
         </section>
+
+        <section aria-label="Daily status" className="grid gap-3.5 sm:grid-cols-3 md:gap-5">
+          {tiles.map((tile) => {
+            const isTruckTile = tile.label === t.trucks;
+            return (
+              <article
+                key={tile.label}
+                onClick={isTruckTile ? () => setTruckModalOpen(true) : undefined}
+                role={isTruckTile ? 'button' : undefined}
+                tabIndex={isTruckTile ? 0 : undefined}
+                onKeyDown={isTruckTile ? (e) => { if (e.key === 'Enter' || e.key === ' ') setTruckModalOpen(true); } : undefined}
+                className={`flex items-center justify-between rounded-2xl border bg-[#202329] p-5 ${
+                  isTruckTile ? 'cursor-pointer transition hover:border-emerald-400 active:scale-[0.99]' : ''
+                }`}
+                style={{ borderColor: `${tile.color}55` }}
+              >
+                <div>
+                  <h2 className="text-sm font-medium text-zinc-400 md:text-base">{tile.label}</h2>
+                  <div className="mt-1 text-3xl font-bold text-zinc-50 md:text-4xl">{tile.value}</div>
+                  {isTruckTile && (
+                    <span className="mt-0.5 inline-block text-[11px] font-semibold text-emerald-300">
+                      Tap for items &amp; route →
+                    </span>
+                  )}
+                </div>
+                <span
+                  aria-hidden="true"
+                  className="flex h-12 w-12 items-center justify-center rounded-xl text-2xl"
+                  style={{ backgroundColor: `${tile.color}20` }}
+                >
+                  {tile.icon}
+                </span>
+              </article>
+            );
+          })}
+        </section>
+
+        <GrowthForecastCard dark language={language} />
+
+        {truckModalOpen && (
+          <LateTrucksModal
+            trucks={lateTrucks}
+            onClose={() => setTruckModalOpen(false)}
+            onUpdated={refreshLateTrucks}
+          />
+        )}
 
         <DashboardScanTools dark />
 
         <MandiFeed dark />
+
+        <ShopsCard dark />
 
         <div className="grid gap-3 md:grid-cols-2">
           <ExpirySummary dark />

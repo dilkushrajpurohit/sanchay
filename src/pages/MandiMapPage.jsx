@@ -23,6 +23,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useAuth } from '../context/AuthContext';
 import {
+  fetchMandiDashboardFeed,
   fetchMandiDetails,
   fetchMandiMap,
   saveBusinessLocation,
@@ -118,8 +119,24 @@ export default function MandiMapPage() {
   const [draftQuantity, setDraftQuantity] = useState('1');
   const [draftText, setDraftText] = useState('');
   const [draftMessage, setDraftMessage] = useState('');
+  const [matchedCommodities, setMatchedCommodities] = useState([]);
+  const [inventorySkus, setInventorySkus] = useState([]);
+  const [showAllCommodities, setShowAllCommodities] = useState(false);
   const canSetLocation = session?.user?.role === 'OWNER';
   const canUseAnalystMode = ['OWNER', 'ANALYST'].includes(session?.user?.role);
+
+  useEffect(() => {
+    fetchMandiDashboardFeed(5)
+      .then((res) => {
+        const matched = res.matched_commodities || [];
+        setMatchedCommodities(matched);
+        setInventorySkus(res.inventory_skus || []);
+        if (!searchParams.get('commodity') && matched.length > 0) {
+          setCommodity(matched[0]);
+        }
+      })
+      .catch(() => {});
+  }, [searchParams]);
 
   useEffect(() => {
     const requestedCommodity = searchParams.get('commodity');
@@ -330,27 +347,56 @@ export default function MandiMapPage() {
 
       <section className="panel space-y-4">
         <div>
-          <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-surface-500">Commodity</div>
-          <div className="flex flex-wrap gap-2">
-            {COMMODITIES.map((option) => (
-              <button
-                type="button"
-                key={option.value}
-                onClick={() => {
-                  setCommodity(option.value);
-                  setSelectedMandi(null);
-                  setSelectedMandiCommodity(option.value === 'all' ? null : option.value);
-                }}
-                className={`min-h-11 rounded-full px-4 text-sm font-semibold ${
-                  (mapData?.commodity || commodity) === option.value
-                    ? 'bg-brand-600 text-white'
-                    : 'border border-surface-200 bg-white text-surface-700 hover:bg-surface-50'
-                }`}
-              >
-                {option.label}
-              </button>
-            ))}
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="text-xs font-semibold uppercase tracking-wide text-surface-500">
+              {showAllCommodities ? 'All Commodities' : 'Your Inventory Commodities'}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAllCommodities((v) => !v)}
+              className="text-xs font-semibold text-brand-700 hover:underline"
+            >
+              {showAllCommodities ? 'Only my stock' : 'Show all'}
+            </button>
           </div>
+          {(() => {
+            const visibleCommodities = showAllCommodities
+              ? COMMODITIES
+              : matchedCommodities.length > 0
+                ? COMMODITIES.filter((c) => c.value === 'all' || matchedCommodities.includes(c.value))
+                : [];
+            if (!visibleCommodities.length) {
+              return (
+                <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  No mandi commodities match your current inventory
+                  {inventorySkus.length ? ` (${inventorySkus.slice(0, 4).join(', ')})` : ''}.
+                  {' '}Tap <b>Show all</b> above to browse market rates.
+                </p>
+              );
+            }
+            return (
+              <div className="flex flex-wrap gap-2">
+                {visibleCommodities.map((option) => (
+                  <button
+                    type="button"
+                    key={option.value}
+                    onClick={() => {
+                      setCommodity(option.value);
+                      setSelectedMandi(null);
+                      setSelectedMandiCommodity(option.value === 'all' ? null : option.value);
+                    }}
+                    className={`min-h-11 rounded-full px-4 text-sm font-semibold ${
+                      (mapData?.commodity || commodity) === option.value
+                        ? 'bg-brand-600 text-white'
+                        : 'border border-surface-200 bg-white text-surface-700 hover:bg-surface-50'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
         </div>
         <div>
           <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-surface-500">Compare within</div>

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { fetchKPIs, fetchChartData } from '../data/api';
+import { fetchKPIs, fetchGrowthForecast } from '../data/api';
 import WorkerHome from '../components/WorkerHome';
 import { useAuth } from '../context/AuthContext';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
@@ -8,6 +8,8 @@ import DashboardScanTools from '../components/DashboardScanTools';
 import ExpirySummary from '../components/ExpirySummary';
 import ImportMovementChart from '../components/ImportMovementChart';
 import MandiFeed from '../components/MandiFeed';
+import ShopsCard from '../components/ShopsCard';
+import GrowthForecastCard from '../components/GrowthForecastCard';
 
 const globalPages = [
   { title: 'Home', path: '/', tags: ['dashboard', 'kpi', 'overview', 'quick access'] },
@@ -32,7 +34,13 @@ function AnalystDashboard() {
 
   const refreshDashboard = useCallback(() => {
     fetchKPIs().then(setKpis).catch(() => {});
-    fetchChartData().then(d => setChartData(d?.inv_vs_rop)).catch(() => {});
+    fetchGrowthForecast('en', 30)
+      .then((fc) => setChartData((fc?.items || []).map((item) => ({
+        product_id: item.sku_id,
+        inventory: item.current_stock,
+        reorder_point: Math.round(item.reorder_point),
+      }))))
+      .catch(() => setChartData([]));
   }, []);
 
   useEffect(() => {
@@ -73,16 +81,16 @@ function AnalystDashboard() {
   ] : [];
 
   const quickLinks = [
-    { label: 'View Alerts', path: '/alerts', icon: '🔔', desc: 'Stock & fleet warnings' },
-    { label: 'Inventory', path: '/inventory', icon: '📦', desc: 'Search & predict' },
-    { label: 'Analytics', path: '/analytics', icon: '📊', desc: 'Charts & trends' },
-    { label: 'ML Insights', path: '/ml-insights', icon: '🔮', desc: 'Demand forecasting' },
-    { label: 'Logistics', path: '/logistics', icon: '🚛', desc: 'Fleet tracking' },
-    { label: 'Live Feed', path: '/live-feed', icon: '📷', desc: 'Camera & scans' },
+    { label: '+ Bill', path: '/scan', icon: '🧾', bg: 'bg-emerald-600 hover:bg-emerald-500 text-white' },
+    { label: 'Stock', path: '/inventory', icon: '📦', bg: 'bg-blue-600 hover:bg-blue-500 text-white' },
+    { label: 'Send', path: '/logistics', icon: '🚚', bg: 'bg-orange-500 hover:bg-orange-400 text-white' },
+    { label: 'Mandi', path: '/mandi-map', icon: '🗺️', bg: 'bg-purple-600 hover:bg-purple-500 text-white' },
+    { label: 'Hisaab', path: '/analytics', icon: '📊', bg: 'bg-teal-600 hover:bg-teal-500 text-white' },
+    { label: 'Alerts', path: '/alerts', icon: '🔔', bg: 'bg-red-600 hover:bg-red-500 text-white' },
   ];
 
   return (
-    <div className="p-6 space-y-6 animate-fade-in">
+    <div className="w-full p-4 md:p-8 space-y-6 animate-fade-in">
       {/* Welcome Header */}
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between z-50 gap-3">
         <h1 className="text-xl font-bold text-surface-900">Dashboard</h1>
@@ -139,18 +147,17 @@ function AnalystDashboard() {
       )}
 
       {/* Quick Links */}
-      <div>
-        <h3 className="text-sm font-semibold text-surface-700 mb-3">Quick Access</h3>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-          {quickLinks.map((link) => (
-            <button key={link.path} onClick={() => navigate(link.path)}
-              className="panel text-center py-5 hover:shadow-card-hover hover:border-brand-200 transition-all duration-200 cursor-pointer group">
-              <div className="text-2xl mb-2">{link.icon}</div>
-              <div className="text-sm font-semibold text-surface-800 group-hover:text-brand-600 transition-colors">{link.label}</div>
-              <div className="text-[10px] text-surface-400 mt-0.5">{link.desc}</div>
-            </button>
-          ))}
-        </div>
+      <div className="grid grid-cols-2 gap-3.5 md:grid-cols-3 md:gap-5 xl:grid-cols-6">
+        {quickLinks.map((link) => (
+          <button
+            key={link.path}
+            onClick={() => navigate(link.path)}
+            className={`flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-2xl p-4 shadow-md transition active:scale-95 ${link.bg}`}
+          >
+            <span className="text-4xl">{link.icon}</span>
+            <span className="text-lg font-bold">{link.label}</span>
+          </button>
+        ))}
       </div>
 
       {/* Demand Bar Chart */}
@@ -249,7 +256,9 @@ export default function HomePage() {
       {mode === 'worker' ? <WorkerHome /> : <AnalystDashboard />}
       {mode === 'analyst' && (
         <div className="space-y-4 bg-[#17191E] px-4 py-5 sm:px-8">
+          <GrowthForecastCard dark />
           <MandiFeed dark />
+          <ShopsCard dark />
           <ExpirySummary dark />
           <DashboardScanTools dark />
           <ImportMovementChart dark />
